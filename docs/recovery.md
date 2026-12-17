@@ -314,6 +314,14 @@ owned counts. Availability checks use cached proof and send no requests.
 Missing proof refuses reconnect before it opens or closes a session; an
 unacknowledged upload retains its request bytes and remains Unresolved.
 
+Delete Record can end this recovery option even if the host refuses
+the deletion. Before sending the delete, OpenMaker checks that the live
+record sessions still own the attachments and can release them. If that
+check fails, it stops before sending. Otherwise the sessions keep the
+references until deletion is confirmed, Save or Revert. The delete is
+a record request, so the previous proof that no request went out can
+no longer support reconnect.
+
 Explicit Reconnect detaches the sole cleanup receipt before closing the old
 session and revalidates all own and asset proof. A new record reserves one
 replacement record ID. An existing record first checks the complete original

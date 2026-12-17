@@ -71,8 +71,15 @@ pub enum StoredCell {
     /// Text the host could not read exactly, with or without formatting
     /// (bytes that are not masked SCSU, a header that does not match its
     /// chunks): the host supplied no text for it. A calculation that reads
-    /// or replaces it is refused, since it would read it as empty (#2012).
+    /// or replaces it is refused, since it would read it as empty (#2012),
+    /// unless the user typed a value over it
+    /// (<https://github.com/OpenMaker-Dev/openmaker/issues/2042>).
     Unknown,
+    /// Text the host could not read, as [`Self::Unknown`], under a key a
+    /// write of the cell would not replace: not the cell id's own form, or
+    /// one of several keys for it. A write that gives the cell a value is
+    /// refused too, since the stored text would stay beside the new one.
+    Misplaced,
 }
 
 /// The formatted text cells of the record a write changes, and the cells
@@ -117,7 +124,10 @@ impl StoredFormatting {
 
     /// Whether the host could not read `cell`'s text.
     pub(super) fn unknown(&self, cell: u64) -> bool {
-        self.cells.get(&cell) == Some(&StoredCell::Unknown)
+        matches!(
+            self.cells.get(&cell),
+            Some(StoredCell::Unknown | StoredCell::Misplaced)
+        )
     }
 }
 
@@ -131,6 +141,9 @@ pub(super) enum Unwritable {
     /// It reads or replaces a stored cell whose text the host could not
     /// read ([`StoredCell::Unknown`]).
     Unknown,
+    /// The write gives a value to a stored cell whose text the host could
+    /// not read under a key it would not replace ([`StoredCell::Misplaced`]).
+    Misplaced,
     /// The same text in different formatting: unmeasured in FileMaker.
     Restyled,
     /// More runs than the host can write into one cell.
@@ -151,6 +164,7 @@ impl Unwritable {
             Self::Formatted => "its calculated value has character formatting OpenMaker cannot write yet",
             Self::Unreadable => "its calculation keeps text whose formatting OpenMaker cannot read",
             Self::Unknown => "its calculation reads or replaces stored text that OpenMaker cannot read exactly",
+            Self::Misplaced => "its stored text, which OpenMaker cannot read exactly, is under an irregular key that OpenMaker cannot replace",
             Self::Restyled => "its calculation changes only the formatting of its text, which OpenMaker cannot write yet",
             Self::TooManyRuns => "its calculated value has more character formatting runs than OpenMaker can store",
             Self::ReadsStyles => "its calculation reads the character formatting of its inputs, which OpenMaker cannot evaluate yet",
@@ -224,7 +238,7 @@ fn merged(runs: &Runs, calculated_styles: Option<&BTreeMap<u32, WrittenStyle>>) 
 fn own(stored: Option<&StoredFormatting>, cell: u64, text: &str) -> Runs {
     let unreadable = || vec![(0..text.len(), Some(Origin::Unreadable))];
     match stored.and_then(|stored| stored.cells.get(&cell)) {
-        None | Some(StoredCell::Unknown) => Vec::new(),
+        None | Some(StoredCell::Unknown | StoredCell::Misplaced) => Vec::new(),
         _ if text.is_empty() => Vec::new(),
         Some(StoredCell::Runs(runs)) => {
             let runs = runs
@@ -236,6 +250,14 @@ fn own(stored: Option<&StoredFormatting>, cell: u64, text: &str) -> Runs {
     }
 }
 
+/// Whether `changes` give `cell` a value that is not empty.
+fn gives(changes: &BTreeMap<u64, Option<String>>, cell: u64) -> bool {
+    changes
+        .get(&cell)
+        .and_then(Option::as_deref)
+        .is_some_and(|value| !value.is_empty())
+}
+
 /// The inputs of a write whose text carries opaque styles, by cell, and
 /// what each opaque style stands for.
 #[derive(Debug, Default)]
@@ -245,6 +267,10 @@ pub(super) struct Marks {
     origins: Vec<Origin>,
     /// The cells whose text the host could not read.
     unknown: BTreeSet<u64>,
+    /// Those under a key a write would not replace.
+    misplaced: BTreeSet<u64>,
+    /// Those the user typed a value over ([`Self::type_over`]).
+    typed: BTreeSet<u64>,
     run_limit: usize,
 }
 
@@ -257,8 +283,11 @@ impl Marks {
             ..Self::default()
         };
         for (cell, formatting) in stored.cells.iter() {
-            if *formatting == StoredCell::Unknown {
+            if matches!(formatting, StoredCell::Unknown | StoredCell::Misplaced) {
                 marks.unknown.insert(*cell);
+                if *formatting == StoredCell::Misplaced {
+                    marks.misplaced.insert(*cell);
+                }
                 continue;
             }
             let text = existing.get(cell).map_or("", String::as_str);
@@ -272,11 +301,58 @@ impl Marks {
         &self.unknown
     }
 
+    /// A cell whose text the host could not read under a key it would not
+    /// replace ([`StoredCell::Misplaced`]) that the write gives a value:
+    /// one in `dirty` that `row` holds a value for.
+    pub(super) fn misplaced(
+        &self,
+        row: &BTreeMap<u64, String>,
+        dirty: &BTreeSet<u64>,
+    ) -> Option<u64> {
+        self.misplaced
+            .iter()
+            .copied()
+            .find(|cell| dirty.contains(cell) && row.get(cell).is_some_and(|v| !v.is_empty()))
+    }
+
+    /// The cells whose text the host could not read that the user typed a
+    /// value over in `changes`, those `typed` says hold the user's own
+    /// entry, which [`Self::unread`] then reads as the write's row holds
+    /// them: the value replaces the stored text
+    /// (<https://github.com/OpenMaker-Dev/openmaker/issues/2042>). Only a
+    /// user's own entry: a script step's value may have been computed from
+    /// the cell read as empty
+    /// (<https://github.com/OpenMaker-Dev/openmaker/issues/2235>). An empty
+    /// value does not count: the host has no stored text to compare it
+    /// with, so it writes no change, and the cell keeps its stored text.
+    pub(super) fn type_over(
+        &mut self,
+        changes: &BTreeMap<u64, Option<String>>,
+        typed: impl Fn(u64) -> bool,
+    ) -> BTreeSet<u64> {
+        let replaceable = self.unknown.difference(&self.misplaced);
+        self.typed = replaceable
+            .copied()
+            .filter(|cell| typed(*cell) && gives(changes, *cell))
+            .collect();
+        self.typed.clone()
+    }
+
+    /// Whether `cell` holds stored text the host could not read while the
+    /// write's row holds `row`: it does unless the user typed a value over
+    /// it ([`Self::type_over`]) and the row still holds a value for it.
+    pub(super) fn unread(&self, cell: u64, row: &BTreeMap<u64, String>) -> bool {
+        self.unknown.contains(&cell)
+            && !(self.typed.contains(&cell) && row.get(&cell).is_some_and(|v| !v.is_empty()))
+    }
+
     /// These marks without their styles: every text reads plain, and the
     /// cells whose text the host could not read stay unread.
     pub(super) fn plain(&self) -> Self {
         Self {
             unknown: self.unknown.clone(),
+            misplaced: self.misplaced.clone(),
+            typed: self.typed.clone(),
             run_limit: self.run_limit,
             ..Self::default()
         }
@@ -354,18 +430,18 @@ impl Marks {
     }
 
     /// The formatting a calculation writes into `cell`: `value` as text
-    /// `text`, over `existing`, its stored text. `None` when the cell is
-    /// written plain or left as stored. Later formulas read `cell` with
-    /// the result's formatting.
+    /// `text`, over `existing`, its stored text, while the write's row
+    /// holds `row`. `None` when the cell is written plain or left as
+    /// stored. Later formulas read `cell` with the result's formatting.
     pub(super) fn written(
         &mut self,
         stored: Option<&StoredFormatting>,
         cell: u64,
         (value, text): (&Value, &str),
-        existing: &str,
+        (existing, row): (&str, &BTreeMap<u64, String>),
         text_field: bool,
     ) -> Result<Option<WrittenRuns>, Unwritable> {
-        if self.unknown.contains(&cell) {
+        if self.unread(cell, row) {
             return Err(Unwritable::Unknown);
         }
         let calculated_styles = stored.and_then(|s| s.calculated_styles.as_deref());
@@ -373,11 +449,14 @@ impl Marks {
         // FileMaker kept the stored run when the measured history kept its
         // text. Its masked-out slots changed, which no reader shows. Runs
         // the evaluator joined are the same formatting.
-        if text == existing
-            && merged(&result, calculated_styles)
-                == merged(&own(stored, cell, existing), calculated_styles)
-        {
-            return Ok(None);
+        if text == existing {
+            let kept = own(stored, cell, existing);
+            if merged(&result, calculated_styles) == merged(&kept, calculated_styles) {
+                // Later formulas read the cell as stored, even where a
+                // script's value for it was read before (#1990).
+                self.set(cell, text, &kept);
+                return Ok(None);
+            }
         }
         if result
             .iter()
@@ -420,18 +499,29 @@ mod tests {
     /// Text read unchanged keeps its stored runs, even two of one style
     /// the evaluator joins. The same text without them, or with a style
     /// the formula set or an unknown one, is refused, as is a cell whose
-    /// text the host could not read.
+    /// text the host could not read, until the user types a value over it.
     #[test]
     fn a_change_to_formatting_alone_is_refused() {
         let runs = StoredCell::Runs(vec![(0..1, 4), (1..2, 4), (2..5, 9)]);
-        let cells = [(7, runs), (8, StoredCell::Unknown)];
+        let cells = [
+            (7, runs),
+            (8, StoredCell::Unknown),
+            (9, StoredCell::Misplaced),
+        ];
         let formatting = StoredFormatting::new(cells.into(), 117);
         let existing = BTreeMap::from([(7, "abcde".to_owned())]);
         let mut marks = Marks::new(&formatting, &existing);
         let kept = marks.value(7, "abcde").unwrap();
         assert_eq!(kept.as_text().unwrap().styled_runs().len(), 2);
-        let mut write =
-            |value: &Value| marks.written(Some(&formatting), 7, (value, "abcde"), "abcde", true);
+        let mut write = |value: &Value| {
+            marks.written(
+                Some(&formatting),
+                7,
+                (value, "abcde"),
+                ("abcde", &existing),
+                true,
+            )
+        };
         assert_eq!(write(&kept), Ok(None));
         assert_eq!(write(&Value::text("abcde")), Err(Unwritable::Restyled));
         let red = CharStyle {
@@ -442,7 +532,21 @@ mod tests {
             let styled = Value::Text(Text::styled("abcde", style));
             assert_eq!(write(&styled), Err(Unwritable::Formatted));
         }
-        let unknown = marks.written(Some(&formatting), 8, (&Value::text("x"), "x"), "", true);
+        // A row holding a value is not enough: only one the user typed,
+        // and not over a cell under a key the host would not replace.
+        let x = (&Value::text("x"), "x");
+        let typed = BTreeMap::from([(8, "typed".to_owned())]);
+        let unknown = marks.written(Some(&formatting), 8, x, ("", &typed), true);
         assert_eq!(unknown, Err(Unwritable::Unknown));
+        let changes = [8, 9].map(|cell| (cell, Some("typed".to_owned())));
+        let changes = BTreeMap::from(changes);
+        // Not a value that is not the user's own entry: a step's.
+        assert_eq!(marks.type_over(&changes, |cell| cell != 8), BTreeSet::new());
+        assert_eq!(marks.type_over(&changes, |_| true), BTreeSet::from([8]));
+        let row = BTreeMap::from([8, 9].map(|cell| (cell, "typed".to_owned())));
+        let dirty = BTreeSet::from([8, 9]);
+        assert_eq!(marks.misplaced(&row, &dirty), Some(9));
+        let replaced = marks.written(Some(&formatting), 8, x, ("", &typed), true);
+        assert_eq!(replaced, Ok(None));
     }
 }

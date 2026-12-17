@@ -745,6 +745,101 @@ mod completeness {
             .any(|b| b.how == NameUse::LayoutByCalculation));
     }
 
+    /// A Perform Script, in a script or a layout button, uses the script
+    /// the runtime performs (`ScriptStep::script_target`): By name with no
+    /// name calculation falls back to the stored key, and an older name
+    /// calculation in slot 1, read for its references, wins over a key in
+    /// a button's `mReserved` without `kScriptKey`, which is read only when
+    /// there is no name. Slot 2's calculation beside it is read at a place
+    /// of its own.
+    #[test]
+    fn a_perform_script_uses_the_script_the_runtime_performs() {
+        const BUTTON: u64 = 2;
+        let key = StoredKey::from_serial_id(SCRIPT).unwrap();
+        let field_a = ObjectId::Field {
+            table: TABLE,
+            field: A,
+        };
+        // A button performing `step`, its unflagged `mReserved` holding
+        // the script's key.
+        let with_button = |root: &mut OwnedNode, step: &ScriptStep| {
+            let l = uint_segment(LAYOUT);
+            let mut reserved = [0u8; 14];
+            reserved[..6].copy_from_slice(&key.0);
+            let stored = root
+                .child(&[4])
+                .and_then(|n| n.child(&[5]))
+                .and_then(|n| n.child(&l))
+                .and_then(|n| n.child(&[7]))
+                .and_then(|n| n.value.clone())
+                .unwrap();
+            let button =
+                encode::button_object(BUTTON, &object_bounds(), 1, 0, step.flags, &reserved);
+            put(
+                root,
+                &[&[4], &[5], &l, &[7]],
+                encode::append_to_store(&stored, &[BUTTON], &[button]),
+            );
+            let o = serial::encode(BUTTON);
+            text(root, &[&[4], &[5], &l, &[5], &o, &[0x10]], "");
+            if let Some(data) = &step.data {
+                root.put(&[&[4], &[5], &l, &[5], &o, &[0x11]], data.encode(&[0x11]));
+            }
+        };
+        let mut older_name = ScriptStep::new(1);
+        older_name.set_calculation(1, Some(&step_calculation("\"Server \" & A")));
+        let mut both_names = older_name.clone();
+        both_names.set_calculation(2, Some(&step_calculation("A")));
+        let mut by_name_only = ScriptStep::new(1);
+        by_name_only.set_list_value(1, Some(1));
+        by_name_only.set_script_key(Some(key));
+        // (case, step, in a button, uses of the script, by name, A read
+        // where the name is not evaluated)
+        for (case, step, button, uses, by_name, unevaluated) in [
+            ("By name, no name", by_name_only, false, 1, false, 0),
+            ("an older name", older_name.clone(), false, 0, true, 0),
+            ("a button's older name", older_name, true, 0, true, 0),
+            ("a button's key", ScriptStep::new(1), true, 1, false, 0),
+            ("two names", both_names, false, 0, true, 1),
+        ] {
+            let mut root = base();
+            if button {
+                with_button(&mut root, &step);
+            } else {
+                with_step(&mut root, step);
+            }
+            let graph = graph(&root);
+            assert!(
+                graph.coverage().read_cleanly(),
+                "{case}: {:#?}",
+                graph.coverage()
+            );
+            assert_eq!(
+                graph.uses_of(ObjectId::Script(SCRIPT)).len(),
+                uses,
+                "{case}: {:#?}",
+                graph.uses()
+            );
+            let named = graph.coverage().by_name.iter().any(|b| {
+                b.how == NameUse::ScriptByName && b.place.part.ends_with("Specify by name")
+            });
+            assert_eq!(named, by_name, "{case}");
+            let reads_a = |part: &str| {
+                graph
+                    .uses_of(field_a)
+                    .iter()
+                    .filter(|u| u.place.part.ends_with(part))
+                    .count()
+            };
+            assert_eq!(reads_a("Specify by name"), usize::from(by_name), "{case}");
+            assert_eq!(
+                reads_a("Specify by name (not evaluated)"),
+                unevaluated,
+                "{case}"
+            );
+        }
+    }
+
     /// A reference to a layout the file does not have is broken only while
     /// every layout was listed: a member whose key does not read leaves it
     /// unresolved.

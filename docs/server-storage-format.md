@@ -21,7 +21,7 @@ cover only the copy, and what follows a copy's hash is not read.
 | Offset | Size | Field |
 |---:|---:|---|
 | 0 | 8 | `OMSTATE` followed by a zero byte |
-| 8 | 2 | format version, 4 (versions 1 to 3 are read too, 1.2) |
+| 8 | 2 | format version, 5 (versions 1 to 4 are read too, 1.2) |
 | 10 | 2 | zero (reserved) |
 | 12 | 4 | body length `L` |
 | 16 | 8 | copy number |
@@ -38,21 +38,25 @@ hash matches and whose version is newer than the server reads makes the
 open fail ("newer format"): the server does not pass over it as damaged
 and fall back to an older copy.
 
-### 1.2 The body, version 4
+### 1.2 The body, version 5
 
-`L` is 139. Version 3 is the same body, with the repair flag 0 or 1
-only: version 4 adds the flag's value 2, in repair with a required end
-not yet known (server-storage.md 7.5), and takes a new number so that
-code that reads only version 3 refuses such a copy as newer, rather than
-passing it over as malformed and falling back to the other slot, which
-can hold the copy before the repair was recorded (1.1). Version 2 is
-version 3's body without its last two fields, the mark (`L` is 130); it
-is read with no mark. Version 1 is version 2's body without the cut count
-(`L` is 122); it is read with a cut count of 0 and no mark. The next
-copies an open writes are of version 4 (1.3, "A format change"), in
-repair or not, so code that reads only version 3 cannot open a store this
-code has opened once, fenced or not: it refuses it as newer. No store of
-this engine is in use yet.
+`L` is 196. Version 4 is the same body without the install record, its
+last five fields (`L` is 139); it is read with no install under way.
+Version 5 takes a new number so that code that reads only version 4
+refuses a copy with the record as newer, rather than passing it over and
+opening on a checkpoint whose log it does not finish. Version 3 is
+version 4's body with the repair flag 0 or 1 only: version 4 adds the
+flag's value 2, in repair with a required end not yet known
+(server-storage.md 7.5), and took a new number so that code that reads
+only version 3 refuses such a copy as newer, rather than passing it over
+as malformed and falling back to the other slot, which can hold the copy
+before the repair was recorded (1.1). Version 2 is version 3's body
+without its last two fields, the mark (`L` is 130); it is read with no
+mark. Version 1 is version 2's body without the cut count (`L` is 122);
+it is read with a cut count of 0 and no mark. The next copies an open
+writes are of version 5 (1.3, "A format change"), so code that reads only
+an earlier version cannot open a store this code has opened once: it
+refuses it as newer. No store of this engine is in use yet.
 
 | Offset | Size | Field |
 |---:|---:|---|
@@ -66,15 +70,20 @@ this engine is in use yet.
 | 65 | 8 | marker: the index of the last entry of the last flushed batch (section 6.3) |
 | 73 | 32 | marker: that entry's hash |
 | 105 | 8 | marker: the committed position: the last entry of this server's log known to be committed, never past the marker's index (3.8) |
-| 113 | 1 | 0 when the server is not in repair; 1 while it is in repair with a required end; 2 while it is in repair with its required end not yet known (server-storage.md 7.5; version 4 only) |
+| 113 | 1 | 0 when the server is not in repair; 1 while it is in repair with a required end; 2 while it is in repair with its required end not yet known (server-storage.md 7.5; versions 4 and 5 only) |
 | 114 | 8 | with 1, the repair's required end; otherwise zero |
 | 122 | 8 | the cut count: how many times the log was cut back over entries the marker covered (section 3.9); it never goes down |
 | 130 | 1 | the mark: 1 from an open that passed over a copy until the update that settles it, otherwise 0 (1.3) |
 | 131 | 8 | with the mark, the marker's index in the copy that open read; otherwise zero |
+| 139 | 1 | the install record (6.8): 0 with no install of a copied state under way; 1 while one is, keeping the log; 2 while one is, discarding the log (version 5 only) |
+| 140 | 8 | with the record, the number of the checkpoint the install writes (4.2), reserved for it: no other checkpoint of the process that wrote the record is given that number (6.8); otherwise zero |
+| 148 | 8 | with the record, the index of the installed state's entry; otherwise zero |
+| 156 | 8 | with the record, that entry's term; otherwise zero |
+| 164 | 32 | with the record, that entry's hash; otherwise zeros |
 
-A flag byte other than 0 or 1 (the repair flag: 0 to 2 in version 4,
-0 or 1 before), an id or marked index that is not zero where its flag is
-0, a required end that is not zero where the repair flag is not 1, a
+A flag byte other than 0 or 1 (the repair flag: 0 to 2 in versions 4
+and 5, 0 or 1 before; the install record's: 0 to 2), an id, marked index
+or recorded entry that is not zero where its flag is 0, a required end that is not zero where the repair flag is not 1, a
 reserved field that is not zero, or a segment number and count whose sum
 overflows, makes the copy malformed. "Not yet known" is a state of its
 own, not an index: a required end of zero is a known one (a leader whose
@@ -91,6 +100,16 @@ known again (1 to 2) is refused, and an open keeps the record it read as
 it is. Flag 1 with a version 3 copy's meaning (in repair, with that
 required end) is the same, so code that reads only version 3 reads such a
 copy as a member in repair, which it is.
+
+The install record goes through these values, each change an update
+written to both slots: 0 to 1 or 2 when an install, its copy complete, is
+about to write its checkpoint (6.8); back to 0 in the install's last
+update of `state` (with the new run and the marker, when it discards the
+log), or when the install never took effect: an error before its
+checkpoint, or an open that finds another checkpoint the newest. A record
+that is not cleared is never obeyed but by its own checkpoint: no other
+checkpoint carries the number of a record that a copy of `state` an open
+can still read holds (6.8).
 
 **The segments in use** are a contiguous run of numbered files: the log
 retires segments from its front and cuts them from its back
@@ -114,12 +133,14 @@ log.
   neither its index nor its committed position, and keeps the hash when
   the index is the same - writes the next copy number into the slot that
   does not hold the current copy and flushes the file (`fdatasync`): one
-  write of 195 bytes in place and one flush. `state` is rewritten once
+  write of 252 bytes in place (a version 5 copy: the 24-byte header, the
+  196-byte body and the 32-byte hash) and one flush. `state` is rewritten once
   per commit batch (server-storage.md 6.3), so this is never a new file
   and a rename.
 - **Any other update** - the term, the vote, the segments, the cut count,
-  the repair record and its required end, the mark settled, a marker that
-  goes back - is written twice before it counts: as the next number into the other slot,
+  the repair record and its required end, the install record, the mark
+  settled, a marker that goes back - is written twice before it counts: as
+  the next number into the other slot,
   flushed, then as the number after into the first slot, flushed. What
   such an update confirmed is then in both slots.
 - **An update that changes nothing** writes nothing.
@@ -159,7 +180,7 @@ log.
     the copy as it was, of whatever version; the new form reaches the
     disk only as new copies, through the two writes that follow (next
     number into the other slot, flushed, then the first slot, flushed).
-    Version 1 to 3 copies become version 4 this way at the first open by
+    Version 1 to 4 copies become version 5 this way at the first open by
     this code. Every later version keeps this rule.
   - A slot the device fails to read is read again, up to three times in
     all; one that fails every time is passed over like an invalid one,
@@ -181,8 +202,8 @@ log.
 
 ### 1.4 Cost and bounds
 
-- A copy is at most one slot, 4096 bytes; version 4 uses 195 of them.
-- A marker advance is one 195-byte write in place and one flush of the
+- A copy is at most one slot, 4096 bytes; version 5 uses 252 of them.
+- A marker advance is one 252-byte write in place and one flush of the
   file. Any other update is two such writes and two flushes. An open is
   three writes, three file flushes and one folder flush. Before it, the
   server makes sure of the store folder itself (`Fs::create_root`): it
@@ -2803,7 +2824,9 @@ store whose `state` is gone, reported for a restore (server-storage.md
    again. The page file itself frees during the replay what normal
    running frees (4.8), as its reservations do. Before the first entry,
    the pages the checkpoint's open groups hold, which the checkpoint's
-   state records, are held again (4.8);
+   state records, are held again (4.8); their total is added with a
+   check, and rows whose total passes a 64-bit count fail the open as a
+   malformed state (`OpenError::Replay`), never an overflow;
 5. the version the last entry made (or the checkpoint's, with none) is
    pinned and is the published one. When its state has groups open, an
    `empty` entry is appended, which discards them all (5.6,
@@ -3241,7 +3264,266 @@ changes nothing the store holds.
   pages it writes, as an entry does: a batch of one edit writes and hashes
   one page path.
 
-### 6.8 Limits
+### 6.8 Installing a state
+
+A cluster member that copies its leader's state (server-storage.md 7.5,
+"State, as built") writes the copy, then installs it (`Store::install`).
+Its one new byte format is the install record of `state` (1.2).
+
+**The copy.** Each page the member receives travels as its region (2.2).
+The member rebuilds the page:
+- bytes 0 to 16: the checksum, then the page number the member took for
+  it;
+- the region, as received;
+- the pointer array: the member's own numbers for the pages the region
+  refers to, in the order of its references;
+- zeros to the end.
+
+It computes the hash and the checksum (2.5) and checks the page as a read
+would, with the read's own checks of what its parent says of it (2.7: a
+child's level and stamp, no empty leaf below a root, an overflow page's
+length and stamp against its owner's). It writes the page at its number, which is a free page of its page
+file held for the copy (4.5); no flush comes yet. Nothing on disk names
+such a page: a crash leaves it free in every map, and the copy starts
+over.
+
+**The table's digest.** The offer carries a digest of the state's table
+(server-storage.md 7.5, "The walk"): SHA-256 over the bytes
+`om-store table` and a zero byte, the entry's index and term (8 bytes
+each, little-endian) and hash (32 bytes), the tree format version (1
+byte), the number of trees (4 bytes, little-endian), and for each row in
+order its name's length (4 bytes, little-endian), its name and its root's
+hash (32 bytes). The member computes it over the rows it took as soon as
+it holds every row, and drops the copy when it is not the offer's.
+
+**Before step 0**, the complete copy's staged state is read: the table
+of trees the copy took gives each tree's root, a page the copy wrote or
+one the member kept, and its pages are read from memory or the file,
+never through the cache (nothing names the copy's pages yet). The
+install is refused, with nothing written, the copy dropped and the
+member as it was, when:
+- the member has committed past the state's entry: the committed
+  position its marker records (1.2, 3.8) lies past it. Such a member
+  reaches that state by its own log. Installed, it would keep its log
+  (step 5), and every open after it would replay the committed entries
+  past the state from the install's checkpoint, the older one retired,
+  with no room set aside for them (the fourth review by experiment of
+  #1896, finding 1). The core never asks for it, and the rest of the
+  order assumes it: the core takes an offer only past its member's
+  published entry (server-storage.md 7.5, "State, as built"), and a
+  member publishes through its committed position in the step that
+  records it (a publish that cannot apply an entry stops the member, and
+  an open replays through that position or fails), so when the core
+  installs, the committed position is at most the published entry,
+  before the state's. The open after an install then replays nothing
+  past the installed entry: step 5 raises the committed position to it
+  when the log is kept, and sets it there when the log is discarded;
+- the store tree's own last entry applied (`[01]`, 5.3: index, term and
+  hash) is not the entry the offer named, or the state, past entry 0, has
+  no store tree;
+- the table does not name exactly the trees the store tree accounts for
+  (5.3): `store`, `file:<id>` for each file row `[03, id]`, and
+  `group:<id>` for each open group's row `[0a, 01, id]`. The listing
+  stops one tree past the table's count;
+- the open groups' rows (`[0a, 01, id, 01]`) do not read, or the pages
+  they hold pass a 64-bit count added up, or more than a page file can
+  have (2^50 - 1 pages, its size in bytes a 64-bit count): a count the
+  state gives is not room the member has, and the room's projection
+  below would size a meta stream for a file of that many pages;
+- the page file's install would refuse it (`Copy::check`, the checks of
+  steps 1 and 2 that need nothing written): a page the copy took and did
+  not write, the table out of order or with a root neither the copy's nor
+  the member's own unchanged, a release of a page the newest version does
+  not hold once. That is the store's own defect, and stops the store;
+- the log is to be discarded (step 5) and cannot be: the state's entry is
+  the log's largest index (2^54 - 1, 3.4), after which no segment can
+  begin, or the segment numbers are spent (`Log::discardable`), or the
+  disk has no room for the next segment, which is made here (3.7,
+  `Log::prepare`: its file allocated and flushed, and the log's folder);
+  a file made and not allocated stays empty, and the log takes it the
+  next time it makes a segment;
+- the page file cannot set aside what those groups hold past what the
+  member's own open groups hold now, after the copy's pages set aside and
+  not taken are given back, and keep free besides what the installed
+  state and the open after it need (`PageFile::hold_install`): the
+  install's checkpoint's meta stream for the new table, and the floor an
+  open computes from the new table, two such streams (4.8), each counted
+  at its largest, as the floor counts one, for the file as it is or as it
+  grows; and the floor of the table now, until the install's unit. Short,
+  the page file frees what it can, then grows once by all it needs, the
+  floor of the grown file included; a disk that cannot give it refuses
+  the install here, the file as it was, and so does a file that would
+  grow past the most pages a page file can have, before any floor is
+  sized for it. From the record on, the groups' room only goes back.
+
+They run in that order. The first four read and write nothing, so their
+refusals leave the disk byte for byte as it was. Before the page file's
+checks the published state is checkpointed if pages of it wait in memory
+(6.6); the log's segment may then make a segment file, which the log
+takes as its next segment afterwards (it makes one ahead of need in its
+own course), and the room grows the page file only when it then holds
+all of it. Measured against the table now, as round 4 of #1896's review
+did, an install could hold its groups' room, succeed, and leave every
+open after it short of the new table's larger floor once its checkpoint
+had taken its own pages, with the older checkpoint retired (the narrow
+re-check of round 4: 1,024 files, a floor of 28 pages before and 34
+after, 5 pages for the checkpoint). The checkpoint number is taken last (step 0). From
+the record on, nothing can fail for a reason known before it: only the
+device (a failed write or flush, a power loss, a new root that does not
+read back at step 1), and every way that ends is below.
+
+**The install**, in order:
+0. The install takes the number of the checkpoint it will write from the
+   page file's sequence (4.2), so that no other checkpoint of its process
+   is given it, and is recorded in `state`, both slots flushed (1.2, the install
+   record): that number, the state's entry, and whether the log is kept,
+   which it is when it holds that entry durable with the same term and
+   hash, and is discarded otherwise. Pages of the published state waiting
+   in memory are checkpointed first, as any checkpoint (6.6).
+1. The page file is flushed. Each tree's new root is read back from the
+   file and checked. A root that does not read back, or a page file out of
+   room, ends the install here: the record is cleared, and the copy's
+   pages go back free.
+2. One unit at the state's entry (5.7) gives the trees their new roots,
+   drops the trees the state does not hold, and releases what of the old
+   trees is not kept. Nothing is written yet.
+3. A checkpoint of that version at the state's entry (4.6), under the
+   number step 0 took, writes its meta stream, then its superblock copies
+   into the pair the newest checkpoint does not hold, each flushed. The copy's pages are on disk
+   already, so the checkpoint writes only the pages still in memory that
+   the new trees reach.
+4. Both slots of the other pair are cleared (zeros, 4.2), each flushed
+   (`PageFile::retire_older`): the older checkpoint is retired, whether
+   the log is kept or discarded (server-storage.md 7.5, step 4, says why).
+   From here until the member's next checkpoint of its own, the install's
+   is the page file's only checkpoint. In memory, the room held for open
+   groups (4.8) becomes what the installed state's open groups hold, as at
+   an open (6.2): what they hold past the member's own groups was set aside
+   before step 0, and what the member's own held past theirs goes back
+   now; nothing of it is written, and nothing of it can fail.
+5. The log, as the record says:
+   - discarded: the next segment, made before step 0 (3.7), is given its
+     header (3.2), which names the state's entry as the entry before its
+     first; one update of
+     `state`, written to both slots (1.3), lists that segment alone, with
+     the marker and the committed position at the state's entry, and
+     clears the record; the old segment files are removed, and the folder
+     flushed;
+   - kept: the committed position is recorded at the state's entry when
+     it is below it, then one update of `state`, both slots, clears the
+     record. The marker stays where it is, at or after the entry.
+
+| A crash | leaves | and the next open |
+|---|---|---|
+| during step 0 | the old copy of `state` in one slot at least, or the record in one: the old checkpoints and log, whole | opens on the old state; a record it reads names a checkpoint number the newest checkpoint does not carry, so it clears it (both slots) first |
+| after step 0, before step 3's first superblock copy | the record, the old checkpoints and log, whole; the copy's pages are free | the same |
+| during step 3 | the record; the old checkpoints whole; the new one in no slot of its pair, or in one or two | on the old newest, as above; on the new one, finishes the install: step 4, then step 5 |
+| during step 4 | the record; the new checkpoint the newest; the older one's copy in one slot of the other pair, or in none; the old log | finishes the install: step 4, then step 5 |
+| after step 4, before step 5's update of `state` | the record; the new checkpoint the only one; the old log | the same; its step 4 writes zeros over zeros |
+| during step 5's update | the new run, marker and no record in one slot, or the record and the old log | reads the newer whole copy: the installed state and its new log; or, passing over a torn copy, the record, and finishes the install: step 4 again, then step 5 |
+| after step 5 | the installed state and its log | opens on it; segment files `state` no longer lists are removed (3.1) |
+
+**The record names its checkpoint by number.** The number step 0 takes
+is one past every number the page file has given. In the same process
+the sequence has moved past it, so no other checkpoint of that process
+carries it, whether or not the install writes its checkpoint. After a
+restart, the guard is the open's clearing: an open that reads a record
+whose checkpoint is not the newest clears it, in both slots, before it
+touches the log or takes any checkpoint, and a clearing that fails fails
+the open; a record whose checkpoint is the newest names a number the
+page file never gives again, since an open's sequence starts past every
+number on disk. A record the open does not read, because only the copy
+it passes over holds it (that copy damaged, or the older one after a
+crash between the two copies of an update), is not cleared but gone:
+`State::open` writes over that slot before it returns (1.3), before
+anything else is written, and the member's own next checkpoint may then
+carry the number, which no copy of `state` names any more. So no
+checkpoint but the install's own carries the number of a record that a
+copy of `state` an open can still read holds. A checkpoint the member
+takes itself at the state's entry has the same index, term and hash as
+the install's, so those cannot tell the two apart; the number does, for
+every record an open can read. A record that was not cleared, for any
+reason, is therefore never obeyed but by the checkpoint it names.
+
+**An open that finishes an install** acts on the record alone, never on
+the shape of the disk. With the newest checkpoint of the recorded number
+(and at the recorded entry: index, term and hash), it does every step the
+install had left, in the install's order, before it judges the log.
+
+Step 4: both slots of the other pair cleared, each flushed, by the
+install's own code (`PageFile::retire_older`), whatever they hold. The
+page file's open (4.6) writes the older checkpoint's copy back into both
+slots of the other pair while one of them still shows it, as a cut from
+step 3's first superblock copy to the end of step 4 leaves them. Left
+there, it would be a fallback that a discarded log no longer leads from:
+with the install's checkpoint damaged later, an open would fall back on
+it and find a gap where the log's first entry should follow it, and the
+only route left, an acceptance of that gap, would give up every entry
+from the older checkpoint on, committed ones among them. The install's
+step 4 does not ask whether the log is kept, and neither does the open.
+
+Step 5, the log, as the record says:
+- keeping the log: one update of `state`, both slots, raises the
+  committed position to the entry and clears the record; it needs nothing
+  of the log past the entry, which the install found durable with its
+  hash. Then the log is opened from the checkpoint as usual (6.2). A
+  damaged log is judged, and its damage planned and accepted, as any log
+  is, because neither a plan nor an acceptance refuses a record that keeps
+  the log. The update's place before the log is a choice of order, not
+  what makes such a disk open (settled after the log, the same disks open
+  the same way): it comes first so that every route judges the log with
+  no record left in `state`, by the code it runs without an install;
+- discarding the log: it discards the log (`Log::open_discarding`)
+  without reading it, so no damage of that log stops the open; a plan or
+  an acceptance of damage to it (6.2) is refused, saying that the plain
+  open finishes the install with nothing of that log to accept; the
+  refusal comes before step 4.
+
+The record stays in `state` until step 5's update, which comes last, and
+each try writes the same bytes: a crash at any call of the open that
+finishes an install leaves a disk the next open finishes the same way.
+
+With any other checkpoint the newest, the install never took effect: the
+open clears the record and goes on as usual.
+
+**Every way an install ends**, and where its record goes:
+- refused before step 0 (a batch open, a copy not complete or not past
+  the published entry, a staged state that is not the offer's, whose
+  table is not its store tree's or whose groups' room does not add up or
+  fit, a log that is to be discarded and cannot be, the numbers
+  exhausted), or the copy dropped before
+  its install (another leader or term, a restart, a copy its own
+  publishing passed): no record is written;
+- an error writing the record: the store stops; whatever copy of `state`
+  holds the record names a number no checkpoint carries, and the next
+  open clears it, or, reading the other copy, writes over it;
+- a root that does not read back or a page file out of room (step 1):
+  the record is cleared, the copy dropped, and the store goes on; if that
+  clearing fails, the store stops and the next open clears it; if it were
+  left out, the record would still never be obeyed;
+- an error from step 2 on (the unit, the checkpoint, clearing the other
+  pair, step 5): the page file or the log latches its failure and the
+  store stops; the next open finishes the install when its checkpoint is
+  the newest, and clears the record otherwise;
+- a power loss or a panic at any point: the process is gone; the next
+  open does the same, by the table above.
+
+The update that discards the log settles a mark of a passed-over copy
+with no repair recorded. A log the record discards did not hold the
+state's entry durable with its hash. So no entry it held past that entry
+was ever committed: a committed entry there would make the entries before
+it committed too, the state's entry among them, and committed entries are
+the same on every server. What the server acknowledged through the
+state's entry and was committed, the state holds. The mark's possible
+lost advance can cover nothing that is needed.
+
+Without a record, a newest checkpoint whose entry the log does not hold
+is damage, as before state transfer: a copy of `state` passed over with
+the batch after its marker lost, for one, fails the open (6.2), and
+coming up in repair there is
+[#1227](https://github.com/OpenMaker-Dev/openmaker/issues/1227)'s.
+
+### 6.9 Limits
 
 - The store does not keep a mark that a start passed over a copy of
   `state` (a design change under review, not in section 1 or

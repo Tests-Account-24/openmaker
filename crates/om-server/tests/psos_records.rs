@@ -69,6 +69,11 @@ const MATCHED: u64 = 7;
 const AMOUNT: u64 = 8;
 const BY_GLOBAL: u64 = 0xd0_0048;
 const BY_INDEXED: u64 = 0xd0_0049;
+/// Tasks::Log, the text field of
+/// `a_calculation_over_a_cell_the_server_cannot_read_is_refused`.
+const LOG: u64 = 47;
+/// Tasks::Memo, plain text that no rule reads, where a test adds it.
+const MEMO: u64 = 48;
 /// The occurrence of Notes related by Tasks::Setting = Task, of
 /// `a_stored_global_match_field_relates_until_the_session_sets_it` and
 /// `an_unreadable_global_key_gives_3_and_repetitions_above_255_relate`.
@@ -92,6 +97,8 @@ fn names() -> NameTable {
     names.add_field(NOTES, GATE, "Gate");
     names.add_field(NOTES, MATCHED, "Matched");
     names.add_field(NOTES, AMOUNT, "Amount");
+    names.add_field(TABLE, LOG, "Log");
+    names.add_field(TABLE, MEMO, "Memo");
     for (occurrence, name) in [
         (BY_TEXT, "ByText"),
         (BY_NUMBER, "ByNumber"),
@@ -2207,13 +2214,36 @@ fn an_entered_value_a_replacing_calculation_empties_reads_as_stored() {
 /// record 3 an 8-byte header and one chunk, the header counting one byte
 /// more than the chunk holds, and on record 4 a lone surrogate, which is
 /// not masked SCSU. Set Field into Name fails at the commit with 3, and
-/// Log keeps its bytes. So does a duplicate of record 4, which holds the
-/// copied bytes. Record 1, whose Log is empty, takes the value.
+/// Log keeps its bytes. So does Set Field into Log, whether its value
+/// reads Log or is a literal: the rules do not read a step's value as the
+/// cell's, since its expression may have read the cell as empty
+/// (<https://github.com/OpenMaker-Dev/openmaker/issues/2235>). So does a
+/// duplicate of record 4, which holds the copied bytes. Record 1, whose
+/// Log is empty, takes the value.
+///
+/// A step's own calculation is not refused by the rules: Memo, which no
+/// rule reads, holds the lone surrogate on record 1. Set Field of Memo to
+/// `Memo & "suffix"`, Insert Calculated Result into Memo without Select,
+/// which appends to what Memo holds, and Set Next Serial Value of Count to
+/// `Memo & "1"` fail with 3, and Memo keeps its bytes
+/// (<https://github.com/OpenMaker-Dev/openmaker/issues/2235>). So does
+/// Set Field of Memo to `Mates::Memo & "suffix"`, where Mates, the tasks
+/// of the same Group (records 1 and 2), is sorted by Memo descending: the
+/// sort read record 1's Memo as empty to put record 2's `a` first. So does
+/// Set Field of Memo to `Count ( Mates::Seen )`, where Seen, an unstored
+/// calculation, is 1 only when the first of the names its evaluations
+/// collect in `$seen` is record 1's: the order decides the count. So does
+/// Count of Muddled, Seen's twin whose compiled formula does not decode:
+/// still an unstored calculation, it is not taken for a stored field. In
+/// Find mode the insert appends to the request's criterion and succeeds.
+/// Setting Name there, which reads no such cell, still commits.
 #[test]
 fn a_calculation_over_a_cell_the_server_cannot_read_is_refused() {
-    const LOG: u64 = 47;
+    const MUDDLED: u64 = 49;
+    const MATES: u64 = 0xd0_004f;
     let mut names = names();
-    names.add_field(TABLE, LOG, "Log");
+    names.add_field(TABLE, MUDDLED, "Muddled");
+    names.add_occurrence(MATES, "Mates", TABLE);
     let mut root = tree();
     // Auto-entered calculation (0x8) that replaces an existing value (0x80).
     fixture::add_field(&mut root, TABLE, LOG, "Log", 1, 1, 0, 0x88, 0);
@@ -2236,17 +2266,124 @@ fn a_calculation_over_a_cell_the_server_cannot_read_is_refused() {
     );
     let surrogate = [0x0e, 0xd8, 0].map(|b| b ^ 0x5a).to_vec();
     assert!(om_scsu::decode_scsu(&surrogate).is_err());
-    let undecodable = OwnedNode::leaf(uint_segment(LOG), surrogate);
-    for (record, cell) in [(3, &chunked), (4, &undecodable)] {
+    let undecodable = OwnedNode::leaf(uint_segment(LOG), surrogate.clone());
+    fixture::add_field(&mut root, TABLE, MEMO, "Memo", 1, 1, 0, 0, 0);
+    let memo = OwnedNode::leaf(uint_segment(MEMO), surrogate);
+    for (record, cell) in [(3, &chunked), (4, &undecodable), (1, &memo)] {
         let key = [uint_segment(TABLE), vec![5], serial::encode(record)];
         root.put(&[&key[0], &key[1], &key[2], &cell.segment], cell.clone());
     }
-    // Go to Record First, Last, and Last then Previous.
-    for (id, to) in [(8, &[1][..]), (9, &[2, 3]), (10, &[2])] {
+    // Tasks::Group = Mates::Group, sorted by Mates::Memo descending
+    // (`SORT_LEFT_TO_RIGHT` 0x40).
+    fixture::add_field(&mut root, TABLE, GROUP_KEY, "Group", 1, 1, 0, 0, 0);
+    for (record, field, text) in [(1, GROUP_KEY, "g"), (2, GROUP_KEY, "g"), (2, MEMO, "a")] {
+        let key = [uint_segment(TABLE), vec![5], serial::encode(record)];
+        let field = uint_segment(field);
+        root.put(&[&key[0], &key[1], &key[2], &field], text_node(&[], text));
+    }
+    // Seen, an unstored (0x2_0000) Number calculation, and Muddled, the
+    // same with its compiled formula (child 6) damaged.
+    for (field, name) in [(SEEN, "Seen"), (MUDDLED, "Muddled")] {
+        fixture::add_field(&mut root, TABLE, field, name, 2, 2, 0, 0x2_0000, 0);
+        fixture::add_formula(
+            &mut root,
+            &names,
+            (TABLE, OCCURRENCE),
+            field,
+            5,
+            "Let ( $seen = $seen & Name ; If ( Left ( $seen ; 1 ) = \"W\" ; 1 ; \"\" ) )",
+        );
+    }
+    let muddled = [uint_segment(TABLE), uint_segment(MUDDLED)];
+    root.put(
+        &[&muddled[0], &[3], &[5], &muddled[1], &[5], &[6]],
+        OwnedNode::leaf(Vec::new(), vec![0xff]),
+    );
+    fixture::add_occurrence(&mut root, MATES, "Mates", TABLE);
+    fixture::add_relationship(
+        &mut root,
+        31,
+        (OCCURRENCE, GROUP_KEY),
+        0,
+        (MATES, GROUP_KEY),
+    );
+    let mut definition = key(OCCURRENCE);
+    definition.extend(key(MATES));
+    definition.extend(spec(false, vec![entry(MATES, MEMO, true, None)]).encode());
+    definition.extend(spec(false, Vec::new()).encode());
+    definition.extend(0x40u32.to_be_bytes());
+    root.put(
+        &[&[3], &[0xfb], &[5], &[31], &[2]],
+        OwnedNode::leaf(Vec::new(), definition),
+    );
+    // Set Field [Memo; `text`], over Mates.
+    let set_memo = |text: &str| {
+        let mut ctx = om_formula::Context::new(&names);
+        ctx.occurrence = Some(OCCURRENCE);
+        let compiled = om_formula::compile(text, &ctx).unwrap();
+        let mut step = set_field(MEMO, 1, "\"\"");
+        step.set_calculation(
+            0,
+            Some(&Calculation::new(
+                Some(om_formula::formatted::encode(&compiled.tokens)),
+                om_formula::polish::encode(&compiled.expr),
+            )),
+        );
+        step
+    };
+    // Insert Calculated Result [Memo; "suffix"], Select off, and Set Next
+    // Serial Value [Count; Memo & "1"].
+    let mut insert = set_field(MEMO, 1, "\"suffix\"");
+    insert.opcode = 77;
+    let mut serial = set_field(COUNT, 1, "Memo & \"1\"");
+    serial.opcode = 116;
+    for (id, step) in [
+        (12, set_field(MEMO, 1, "Memo & \"suffix\"")),
+        (13, insert.clone()),
+        (14, serial),
+        (16, set_memo("Mates::Memo & \"suffix\"")),
+        (17, set_memo("Count ( Mates::Seen )")),
+        (18, set_memo("Count ( Mates::Muddled )")),
+    ] {
+        let steps = vec![
+            fixture::on(86, true),
+            fixture::go_to_record(1),
+            step,
+            set_var("$step", "Get ( LastError )"),
+            ScriptStep::new(75),
+            exit_with("$step & \"|\" & Get ( LastError )"),
+        ];
+        root.put(
+            &[&[17], &[5], &uint_segment(id)],
+            script(id, "Read Memo", steps).encode(),
+        );
+    }
+    // In Find mode the insert appends to the request's criterion, not to
+    // record 1's Memo.
+    let find = vec![
+        fixture::on(86, true),
+        fixture::go_to_record(1),
+        ScriptStep::new(22),
+        insert,
+        exit_with("Get ( LastError ) & \"|\" & Memo"),
+    ];
+    root.put(
+        &[&[17], &[5], &uint_segment(15)],
+        script(15, "Find Memo", find).encode(),
+    );
+    // Go to Record First, Last, and Last then Previous, and set a field.
+    let bob = (NAME, "\"Bob\"");
+    for (id, to, (field, value)) in [
+        (8, &[1][..], bob),
+        (9, &[2, 3], bob),
+        (10, &[2], bob),
+        (19, &[2, 3], (LOG, "Log & \"suffix\"")),
+        (20, &[2], (LOG, "\"Typed\"")),
+    ] {
         let mut steps = vec![fixture::on(86, true)];
         steps.extend(to.iter().map(|choice| fixture::go_to_record(*choice)));
         steps.extend([
-            fixture::set_field(NAME, "\"Bob\""),
+            set_field(field, 1, value),
             ScriptStep::new(75),
             exit_with("Get ( RecordID ) & \"|\" & Get ( LastError )"),
         ]);
@@ -2269,23 +2406,38 @@ fn a_calculation_over_a_cell_the_server_cannot_read_is_refused() {
     let file = TempFile::from_tree("psos-unread-cell", &root);
     let port = server::start(&file);
     let (mut client, _) = server::logged_in(port, "client");
-    // Record `id`'s Log as the server stores it.
-    let stored = |client: &mut Session, id: u64| {
+    // Record `id`'s cell of `field` as the server stores it.
+    let stored = |client: &mut Session, id: u64, field: u64| {
         let (table, record) = (uint_segment(TABLE), serial::encode(id));
         let path: [&[u8]; 3] = [&table, &[5], &record];
         let reply = client.download(&path).unwrap();
         let base = path.iter().map(|s| om_hbam::KeySegment(s)).collect();
         let reader = om_hbam::SlotReader::with_path(&reply.slots, base);
         let tree = om_hbam::KeyTree::from_slots(reader).unwrap();
-        let log = tree.node(&path).and_then(|n| n.child(&uint_segment(LOG)));
-        log.map(om_hbam::Cell::from_node)
+        let cell = tree.node(&path).and_then(|n| n.child(&uint_segment(field)));
+        cell.map(om_hbam::Cell::from_node)
     };
-    for (script, record, cell) in [(9, 3, &chunked), (10, 4, &undecodable)] {
+    // Set Field of Log to `Log & "suffix"` (19) is refused at the step,
+    // whose own calculation reads Log, so its commit has nothing to save
+    // (#2235). The literal (20) is refused at the commit.
+    for (script, record, cell, error) in [
+        (9, 3, &chunked, 3),
+        (10, 4, &undecodable, 3),
+        (19, 3, &chunked, 0),
+        (20, 4, &undecodable, 3),
+    ] {
         let kept = Some(om_hbam::Cell::from_owned(cell));
-        assert_eq!(stored(&mut client, record), kept, "{record}");
-        assert_eq!(run(&mut client, script).1, format!("{record}|3"));
-        assert_eq!(stored(&mut client, record), kept, "{record}");
+        assert_eq!(stored(&mut client, record, LOG), kept, "{record}");
+        let ran = run(&mut client, script).1;
+        assert_eq!(ran, format!("{record}|{error}"), "script {script}");
+        assert_eq!(stored(&mut client, record, LOG), kept, "{record}");
     }
+    let memo = Some(om_hbam::Cell::from_owned(&memo));
+    for script in [12, 13, 14, 16, 17, 18] {
+        assert_eq!(run(&mut client, script), (0, "3|0".into()), "{script}");
+        assert_eq!(stored(&mut client, 1, MEMO), memo, "{script}");
+    }
+    assert_eq!(run(&mut client, 15), (0, "0|suffix".into()));
     assert_eq!(run(&mut client, 11).1, "3");
     let records = server::records_of(&mut client, TABLE);
     assert_eq!(records.len(), 4);
@@ -2294,6 +2446,7 @@ fn a_calculation_over_a_cell_the_server_cannot_read_is_refused() {
     assert_eq!(run(&mut client, 8), (0, "1|0".into()));
     let records = server::records_of(&mut client, TABLE);
     assert_eq!(server::cell(&records, 1, LOG), Some("Bob\r"));
+    assert_eq!(stored(&mut client, 1, MEMO), memo);
 }
 
 /// Set Field of text with character styles into a record's field is 3,
@@ -2566,6 +2719,65 @@ fn server_replace_field_contents_revalidates_the_portal_on_each_record() {
         run(&mut client, 21),
         (507, "507/2/2/0/0/w,b-note,alpha,".into())
     );
+
+    // Ship's note b-note now holds a Body the server cannot read, a lone
+    // surrogate, by which the portal's rows are sorted on each visit to
+    // Ship. A serial replacement reads no field, so that sort refuses
+    // nothing; nor does Count of the notes' Task, the same in any order.
+    // A calculation that reads the row's Body (b-note's, read as empty and
+    // sorted first) is refused at Ship.
+    let surrogate = [0x0e, 0xd8, 0].map(|b| b ^ 0x5a).to_vec();
+    let note = [
+        uint_segment(NOTES),
+        vec![5],
+        serial::encode(2),
+        uint_segment(BODY),
+    ];
+    root.put(
+        &[&note[0], &note[1], &note[2], &note[3]],
+        OwnedNode::leaf(uint_segment(BODY), surrogate),
+    );
+    let mut first_portal_row = ScriptStep::new(99);
+    first_portal_row.value = 1;
+    let row = "Get ( ActivePortalRowNumber )";
+    for (id, field, choice, text) in [(22, COUNT, 2, "20"), (23, NAME, 3, "Notes::Body")] {
+        let steps = replaced(vec![first_portal_row.clone()], field, choice, text, row);
+        root.put(
+            &[&[17], &[5], &uint_segment(id)],
+            script(id, "Replace past an unreadable sort key", steps).encode(),
+        );
+    }
+    let count = replaced(Vec::new(), COUNT, 3, "Count ( Notes::Task )", row);
+    let only = replaced(Vec::new(), COUNT, 3, "Length ( Notes::Task )", row);
+    for (id, steps) in [(24, count), (25, only)] {
+        root.put(
+            &[&[17], &[5], &uint_segment(id)],
+            script(id, "Replace past an unused sort key", steps).encode(),
+        );
+    }
+    let file = TempFile::from_tree("psos-replace-portal-unread", &root);
+    let port = server::start(&file);
+    let (mut client, _) = server::logged_in(port, "client");
+    assert_eq!(run(&mut client, 22), (0, "0/1/20,22,24,26".into()));
+    assert_eq!(run(&mut client, 24), (0, "0/0/1,2,0,0".into()));
+    assert_eq!(run(&mut client, 23), (3, "3/0/w,Ship,alpha,".into()));
+
+    // With a-note moved to another task, b-note is Ship's only note: a
+    // single record, which its unreadable sort key puts in no order.
+    let task = [
+        uint_segment(NOTES),
+        vec![5],
+        serial::encode(3),
+        uint_segment(TASK),
+    ];
+    root.put(
+        &[&task[0], &task[1], &task[2], &task[3]],
+        text_node(&[], "other"),
+    );
+    let file = TempFile::from_tree("psos-replace-unread-single", &root);
+    let port = server::start(&file);
+    let (mut client, _) = server::logged_in(port, "client");
+    assert_eq!(run(&mut client, 25), (0, "0/0/11,4,0,0".into()));
 }
 
 /// A related sort can loop: a sort field of another table's occurrence is

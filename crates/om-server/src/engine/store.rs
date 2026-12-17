@@ -817,12 +817,16 @@ impl<T> Stamped for io::Cursor<T> {
 /// parent existing (`check_store_folder`), for the server's user only on
 /// Unix, and the parent flushed so that its new entry is durable.
 fn make_store_folder(dir: &std::path::Path) -> Result<(), StoreError> {
-    let mut builder = std::fs::DirBuilder::new();
     #[cfg(unix)]
-    std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
+    let created = {
+        use std::os::unix::fs::DirBuilderExt;
+        std::fs::DirBuilder::new().mode(0o700).create(dir)
+    };
+    #[cfg(not(unix))]
+    let created = std::fs::create_dir(dir);
     let refused =
         |e: io::Error| StoreError::Misplaced(format!("--store-dir {}: {e}", dir.display()));
-    match builder.create(dir) {
+    match created {
         Ok(()) => {}
         Err(e) if e.kind() == io::ErrorKind::AlreadyExists => return Ok(()),
         Err(e) => return Err(refused(e)),

@@ -130,6 +130,9 @@ pub(crate) struct RelatedDraft {
     /// Id of the Number field assigned by the step that began this line.
     /// Its defaults can contribute before the first field save (13.24).
     pub initial_number: Option<u64>,
+    /// Insert Text or Insert Calculated Result with Select began this
+    /// record on its portal's creation row ([`InsertedLine`]).
+    pub inserted_line: Option<InsertedLine>,
     /// The stored parent (base table and record) of a script-created
     /// draft reached through an intermediate occurrence.
     pub creation_parent: Option<(u64, u64)>,
@@ -149,6 +152,22 @@ pub(crate) struct RelatedDraft {
     /// For a record to create: what its own file's rules enter, computed
     /// before its commit (#1047, [`PreparedDraft`]).
     pub prepared: Option<PreparedDraft>,
+}
+
+/// A line an insert began on a portal's creation row
+/// ([`RelatedDraft::inserted_line`],
+/// [#2017](https://github.com/OpenMaker-Dev/openmaker/issues/2017)).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct InsertedLine {
+    /// The field the insert entered. A later insert into that field is
+    /// another entry in its editor; one into another field of the line,
+    /// even one the user typed into, is not.
+    pub field: u64,
+    /// A field save of the line passed (its OnObjectSave stage, in a step
+    /// or in the window). The line then counts as open until it is
+    /// committed or discarded, even after a Set Field supersedes that save
+    /// and `saved` forgets it ([`RelatedDraft::entering`]).
+    pub left: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -192,6 +211,10 @@ pub(crate) struct InsertedEntry {
     /// entry of Insert Calculated Result, or of Insert Text into a Number
     /// on the selected row, which commits as the user's (13.24).
     pub scripted: Option<Option<String>>,
+    /// What the step wrote into the cell. While the cell still holds it,
+    /// it is a step's value, never the user's own entry
+    /// ([`RelatedDraft::user_entered`]), however it commits.
+    pub written: Option<Option<String>>,
 }
 
 /// A related draft's identity ([`RelatedDraft::key`]), unique in the
@@ -227,6 +250,61 @@ impl RelatedDraft {
                     .is_some_and(|value| self.cells.get(cell) == Some(value))
             })
             .collect()
+    }
+
+    /// The cells of [`Self::user_typed`] holding the user's own entry
+    /// (`ScriptWrite::entered`): all but one still holding what an insert
+    /// step wrote, which the entry rules may check as the user's (13.24)
+    /// but which may come from a calculation that read a cell the host
+    /// could not read
+    /// ([#2042](https://github.com/OpenMaker-Dev/openmaker/issues/2042)).
+    pub fn user_entered(&self) -> BTreeSet<u64> {
+        let mut cells = self.user_typed();
+        cells.retain(|cell| {
+            self.inserted
+                .get(cell)
+                .is_none_or(|entry| self.cells.get(cell) != entry.written.as_ref())
+        });
+        cells
+    }
+
+    /// Merge this draft of the window's own record (a self-join's row)
+    /// into the write of that record (`Window::commit`, its preview):
+    /// its cells replace the window's. A cell it holds counts as the
+    /// user's own entry only if it is one of the draft's
+    /// ([`Self::user_entered`]): what the user typed into the window's
+    /// field is no longer what the cell holds
+    /// ([#2042](https://github.com/OpenMaker-Dev/openmaker/issues/2042)).
+    /// `typed`, which the entry rules check, only gains the draft's.
+    pub fn merge_into_own(
+        &self,
+        cells: &mut Cells,
+        typed: &mut BTreeSet<u64>,
+        entered: &mut BTreeSet<u64>,
+    ) {
+        cells.extend(self.cells.clone());
+        typed.extend(self.user_typed());
+        entered.retain(|cell| !self.cells.contains_key(cell));
+        entered.extend(self.user_entered());
+    }
+
+    /// A line an insert began on the creation row, its field not left
+    /// yet: no step or user has saved a cell of it. FileMaker Pro 26.1.1
+    /// read RecordOpenCount 1 after Insert Text began such a line and 2
+    /// after a second insert into it, after the field was left
+    /// (script-runtime.md 13.24). That the line joins the count when the
+    /// field is left is inferred
+    /// ([#2017](https://github.com/OpenMaker-Dev/openmaker/issues/2017)).
+    pub fn entering(&self) -> bool {
+        self.record.is_none() && self.inserted_line.is_some_and(|line| !line.left)
+    }
+
+    /// A field save of this record passed: an inserted line counts as
+    /// open from now on ([`InsertedLine::left`]).
+    pub fn field_saved(&mut self) {
+        if let Some(line) = &mut self.inserted_line {
+            line.left = true;
+        }
     }
 
     /// A refused save exposes the entry to List and numeric totals
@@ -422,9 +500,11 @@ impl Uncommitted {
 
     /// Saved records have one draft per table and id, including pending
     /// deletions. Each new draft is one more record. An edit to a later
-    /// repetition of the open parent can also be in this list (13.24).
+    /// repetition of the open parent can also be in this list (13.24). A
+    /// line an insert began counts once its field is left
+    /// ([`RelatedDraft::entering`]).
     pub fn open_related_records(&self, open_parent: Option<(u64, i64)>) -> u64 {
-        let count = self.related.len() as u64;
+        let count = self.related.iter().filter(|d| !d.entering()).count() as u64;
         let Some((table, Ok(id))) = open_parent.map(|(t, r)| (t, u64::try_from(r))) else {
             return count;
         };
@@ -647,8 +727,9 @@ pub(crate) struct Window {
     /// The found set's size, once read.
     pub found: Option<u64>,
     pub sorted: bool,
-    /// The found set a find, omit or sort left, for the UI.
-    found_set: Option<FoundSet>,
+    /// The found set a find, omit or sort left, for the UI
+    /// (`WindowUpdate::found_set`).
+    found_set: Option<Option<FoundSet>>,
     /// Freeze Window defers updates until refresh, a pause or the end.
     pub frozen: bool,
     dirty: bool,
@@ -1418,9 +1499,9 @@ impl Window {
                     cells.insert(cell, value.clone());
                 }
             }
+            let mut entered = typed.clone();
             if let Some(draft) = own {
-                cells.extend(draft.cells.clone());
-                typed.extend(draft.user_typed());
+                draft.merge_into_own(&mut cells, &mut typed, &mut entered);
             }
             let pinned = own
                 .and_then(|draft| draft.version.map(|version| (draft.table, version)))
@@ -1444,6 +1525,7 @@ impl Window {
                     fields: self.state.drafts.clone(),
                     cells,
                     typed,
+                    entered,
                     skip_validation,
                     privilege_set: privilege_set.clone(),
                     // A new record keeps the place it was made at: what its
@@ -1523,6 +1605,7 @@ impl Window {
                 cells: draft.cells.clone(),
                 fields: FieldChanges::new(),
                 typed: draft.user_typed(),
+                entered: draft.user_entered(),
                 skip_validation,
                 privilege_set: privilege_set.clone(),
                 record_number: record_numbers.get(&index).copied(),
@@ -1827,11 +1910,8 @@ impl Window {
         Ok(())
     }
 
-    /// Leave the current record for another one (or none): remember its
-    /// values for Insert from Last Visited.
-    /// The records the window's record was to create are not created (it
-    /// was reverted or deleted): their previews go (#1047). Their reserved
-    /// serial numbers stay used, a gap.
+    /// Forget previews of rows the window will no longer create.
+    /// Serial numbers already issued stay used (#1047).
     fn discard_previews(&self, provider: &mut dyn DataProvider) {
         for draft in &self.state.uncommitted.related {
             if let Some(prepared) = &draft.prepared {
@@ -1840,6 +1920,7 @@ impl Window {
         }
     }
 
+    /// Remember the current record for Insert from Last Visited.
     fn leave_record(&mut self) {
         self.early_line_totals.clear();
         self.reset_record();
@@ -1951,6 +2032,11 @@ impl Window {
             self.leave_record();
             self.found = None;
             self.sorted = false;
+            // A found set changed on the table left still tells the UI it
+            // changed, but its size is not this table's.
+            if let Some(summary) = &mut self.found_set {
+                *summary = None;
+            }
             let shown = table.and_then(|t| self.table_index.get(&t).copied());
             self.first_visit = table.is_some() && shown.is_none();
             self.state.index = shown.unwrap_or(0);
@@ -2082,6 +2168,7 @@ impl Window {
             cells,
             fields: values,
             typed: BTreeSet::new(),
+            entered: BTreeSet::new(),
             skip_validation: false,
             privilege_set,
             record_number,
@@ -2343,18 +2430,23 @@ impl Window {
             self.last_sort = Some(sort);
             self.last_sort_spec = None;
         }
+        // Go to List of Records can get here without a commit. Release
+        // previews before the drafts that name them go, even when a
+        // script's find replaced the found set with an empty one.
+        self.discard_previews(provider);
         self.leave_record();
         self.changed_data();
         self.found = None;
-        self.found_set = Some(match &result {
+        self.found_set = Some(Some(match &result {
             Ok(found) => *found,
             // A find that matched nothing: an empty part of the table.
             Err(_) => FoundSet {
                 found: 0,
                 total: u64::MAX,
                 sorted: false,
+                partial: true,
             },
-        });
+        }));
         match &result {
             Ok(found) => {
                 self.found = Some(found.found);

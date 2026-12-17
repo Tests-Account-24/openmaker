@@ -1,7 +1,7 @@
 //! A few desktop integration checks over the existing synthetic report provider.
 use super::*;
 use crate::page_setup::{
-    tests::{landscape, scaled, A4},
+    tests::{landscape, scaled, A4, STORED_LETTER},
     Settings,
 };
 use crate::scripting::Prompt;
@@ -209,8 +209,11 @@ fn a_files_stored_page_setup_is_its_paper_until_another_is_accepted() {
 
 /// Page Setup's scale draws the layout smaller on the same sheet (#112). At
 /// 50% a page holds twice as much of it each way, so the nine records take
-/// fewer pages; the media box is still the A4 sheet, and each page's content
-/// is scaled onto it.
+/// fewer pages. Save Records as PDF writes each page in layout points, the
+/// sheet divided by the scale, and draws the layout at its own size: what
+/// FileMaker Pro 26 wrote for US Letter landscape at 50%, a 1584 x 1224
+/// page whose printable area starts 36 points from its left and top
+/// (file-format.md 3.8, #954).
 #[test]
 fn a_scaled_page_setup_draws_more_of_the_layout_on_each_sheet() {
     let temporary = tempfile::tempdir().unwrap();
@@ -218,9 +221,10 @@ fn a_scaled_page_setup_draws_more_of_the_layout_on_each_sheet() {
         .map(std::path::PathBuf::from)
         .unwrap_or_else(|| temporary.path().to_owned());
     std::fs::create_dir_all(&output).unwrap();
-    let (full, half) = (
+    let (full, half, letter) = (
         output.join("page-setup-a4-100.pdf"),
         output.join("page-setup-a4-50.pdf"),
+        output.join("page-setup-letter-landscape-50.pdf"),
     );
     let mut c = Client::new(
         vec![
@@ -228,6 +232,8 @@ fn a_scaled_page_setup_draws_more_of_the_layout_on_each_sheet() {
             pdf(&full),
             restore(false, &scaled(A4, 0.5)),
             pdf(&half),
+            restore(false, &scaled(&landscape(STORED_LETTER), 0.5)),
+            pdf(&letter),
             exit("Get ( LastError )"),
         ],
         Vec::new(),
@@ -242,12 +248,34 @@ fn a_scaled_page_setup_draws_more_of_the_layout_on_each_sheet() {
     let text = |path: &std::path::Path| {
         String::from_utf8_lossy(&std::fs::read(path).unwrap()).into_owned()
     };
-    let (full, half) = (text(&full), text(&half));
+    let (full, half, letter) = (text(&full), text(&half), text(&letter));
     assert!(full.contains("/Count 3"), "{full:.400}");
+    assert!(full.contains("/MediaBox [0 0 595.27 841.86]"));
     assert!(half.contains("/Count 1"), "{half:.400}");
     assert!(
-        half.contains("/MediaBox [0 0 595.27 841.86]"),
+        half.contains("/MediaBox [0 0 1190.54 1683.72]"),
         "{half:.400}"
     );
-    assert!(half.contains("stream\n0.5 0 0 0.5 0 0 cm\n"));
+    assert!(
+        letter.contains("/MediaBox [0 0 1584 1224]"),
+        "{letter:.400}"
+    );
+    for pdf in [&full, &half, &letter] {
+        assert!(!pdf.contains("0.5 0 0 0.5 0 0 cm"), "{pdf:.400}");
+    }
+    // The first part's clip, as wide as the printable area, starts where
+    // Pro's page clip does: 36 from the left and the top. Pro's ends at
+    // 1504 across and 1188 down, where OpenMaker's landscape margins do
+    // not turn (#2226).
+    let stream = &letter[letter.find("stream\n").unwrap()..];
+    let clip = stream.lines().find(|line| line.ends_with(" re")).unwrap();
+    let [x, y, _, height] = clip
+        .split_whitespace()
+        .take(4)
+        .map(|n| n.parse::<f64>().unwrap())
+        .collect::<Vec<_>>()[..]
+    else {
+        panic!("{clip}")
+    };
+    assert_eq!((x, 1224.0 - (y + height)), (36.0, 36.0), "{clip}");
 }

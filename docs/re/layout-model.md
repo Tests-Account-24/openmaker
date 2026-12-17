@@ -1495,10 +1495,29 @@ and after Revert. [U] A creation row, an open edit and hosted files.
 Repetitions [O: `FieldRepetitions`, 2026-10-29]: `numOfReps` is the number
 of repetitions shown, stored negative when they run across (`-9` is `9
 horizontal`, `-1` is `1 horizontal`). A portal's field objects are stored
-relative to the portal; FileMaker places them in the first row inside the
-portal's left and top borders where the portal's style draws them
-(`FieldBounds`: `+0, +1` for the templates' portals, whose left and right
-borders are `none`; `+1, +1` for the FMS sample's, all four solid).
+relative to the portal. In the templates, `FieldBounds` adds 0 points
+on the left and 1 on top (left and right borders `none`). In the FMS
+sample it adds 1 on each axis (all four solid).
+
+[O, FileMaker Pro 26.1.1 on macOS, local copies,
+[portal frame comparison](https://github.com/OpenMaker-Dev/openmaker/issues/1301)]
+Changing the portal frame's top and left styles (component 1, properties
+24 and 27) with widths fixed at 4 and 6 points gave these offsets. The
+field's left and top before the inset were 1024 and 229. A script read
+`FieldBounds`. Separate Browse screenshots with red edges showed the
+first row's position and whether the frame drew either line.
+
+| Resolved style | FieldBounds left, top | Browse inset left, top | Red lines |
+|---|---|---|---|
+| Absent from object and theme | 1024, 229 | 0, 0 | No |
+| 0 | 1030, 233 | 6, 4 | No |
+| 1 | 1024, 229 | 0, 0 | No |
+| 2 | 1030, 233 | 0, 0 | No |
+| 5 | 1030, 233 | 6, 4 | Yes |
+
+With the styles absent locally but solid in the theme, `FieldBounds`
+also returned 1030, 233. [U] Right and bottom edges, printing and the
+saved object index for styles 0 and 2 were not measured.
 
 [O] In Browse, FileMaker Pro 26.1.1 on macOS showed two horizontal
 seven-cell fields bound to the same repeating global Text field on
@@ -1944,8 +1963,10 @@ nonzero vertical padding were not compared in this check.
 OpenMaker's Browse and Layout mode share these placement directions for
 buttons and popover buttons. Browse supplies evaluated calculated icons.
 Layout mode supplies stored library icons. An image-only button keeps its
-stored label as its accessible name in Browse. Reports support types 1
-and 4 (portable-pdf.md, Buttons and groups).
+stored label as its accessible name in Browse. Reports place types 1
+to 5 and the padding by the same rule (portable-pdf.md, Buttons and
+groups). [U] How FileMaker Pro prints types 2, 3 and 5, and a padded
+button.
 
 ### 5.7 Anchoring (autosizing)
 
@@ -2378,6 +2399,14 @@ after fitting it in the exchanged dimensions.
 The exact pivot, rotation of the frame's decorations, the effect of
 2700 on Text and precedence over a nonzero object rotation remain
 unmeasured.
+
+[I] A turned button turns as a whole, as the Text caption does: its
+label, icon and frame about the frame's center, in the same direction,
+the saved frame being what it covers and where it takes clicks. It is
+taken to print the same way in Preview, PDF and Print. FileMaker Pro's
+direction, icon position, frame sides, clipping and click area for
+buttons are unmeasured, on screen and in print
+([#2138](https://github.com/OpenMaker-Dev/openmaker/issues/2138)).
 
 **Font stretch (66).** [O] In four disposable local copies, FileMaker Pro
 26.1.1 on macOS saved PDFs of an upright Optima label (50 pt in a 241 by
@@ -3121,6 +3150,13 @@ for display; PDF output via an embedded PDFHummus writer (`PDFWriter`,
 (`ChartDirector_Render_OutputChart`). Color schemes match the theme metadata
 names (Resources `Chart*ColourSchemeThumb.tiff`).
 
+Storage [O]: a chart is object type 13 whose `externalObj` type is
+`0x43485254`, the four-character code `CHRT`. A read-only scan of a large
+starter solution found 23 stored charts, all `CHRT`, and counted its 24 web
+viewers (`WEBV`, 9.6) separately
+([#2132](https://github.com/OpenMaker-Dev/openmaker/issues/2132)). A
+chart's `externalObj` subtype and flags are undecoded.
+
 ### 9.6 Web viewer
 
 [O] Mac: WKWebView (`PlatformWKWebViewerMac`, `WKNavigationDelegate`,
@@ -3411,9 +3447,45 @@ OpenMaker's runtime (`om-gui` `web_viewer`, the `web-viewer` feature):
   startup (`om_gui::native_options`); on a Wayland session that is
   XWayland. When no X server answers (XWayland turned off), or a
   library that winit's X11 backend opens is missing (libX11, libX11-xcb,
-  libXcursor, libXi, libxkbcommon-x11), the windows stay on Wayland, and
-  every web viewer shows "Web viewer: unavailable on this display." Builds without the feature stay on native
-  Wayland. Through XWayland:
+  libXcursor, libXi, libxkbcommon-x11), the build leaves the backend to
+  winit, which (0.30) takes Wayland whenever `WAYLAND_DISPLAY` or
+  `WAYLAND_SOCKET` has a nonempty value and does not fall back to X11 when that
+  connection fails. What happens then depends on the Wayland display (runs
+  of a debug build with winit 0.30.13 and the mock provider, 2026-12-16):
+  - **It answers** (no page host that can be run, or
+    `OPENMAKER_WEB_VIEWER_BACKEND=x11`): the windows open on Wayland, and
+    every web viewer shows an unavailable note: in the main window "Web
+    viewer: unavailable on this display.", in a second native window "Web
+    viewer: this window has no native window to show it in."
+    Observed: on a headless sway 1.12 with no `DISPLAY` and
+    `OPENMAKER_WEB_VIEWER_HOST` naming no file, the window opened as a
+    native Wayland (`xdg_shell`) window. The note was not looked at (the
+    mock provider has no web viewer); that it shows is read from the
+    source: the X11 backend's GTK may use only X11, and a Wayland window
+    can have no X11 child.
+  - **It does not** (a `WAYLAND_DISPLAY` left from a compositor that went):
+    no display is usable, and `om-gui` exits before any window opens, with
+    status 1 and winit's error, `openmaker: winit EventLoopError: os error
+    at <winit's source file>:89: Could not find wayland compositor`.
+    Observed with `WAYLAND_DISPLAY` naming no socket and `DISPLAY` unset
+    or naming no X server, also with `OPENMAKER_WEB_VIEWER_BACKEND=x11`. A
+    `WAYLAND_SOCKET` naming no open descriptor, with `DISPLAY` unset,
+    aborted the debug build instead (status 134, "IO Safety violation:
+    owned file descriptor already closed"): wayland-client takes the
+    number as a descriptor of its own without checking it, and closes it
+    when it fails. A release build skips the standard library's check
+    that aborts, and would exit with winit's error, "WAYLAND_SOCKET was
+    set but contained garbage" (read from the source, not run). The
+    message names no display and no remedy
+    ([#2465](https://github.com/OpenMaker-Dev/openmaker/issues/2465)).
+
+  Builds without the feature always leave the backend to winit: native
+  Wayland on a Wayland session, and the same exit when its display does
+  not answer, even where an X server answers. Observed under Xvfb with
+  `WAYLAND_DISPLAY` naming no socket: the build without the feature
+  exited with status 1, and the `web-viewer` build opened its window on
+  X11 ([#2466](https://github.com/OpenMaker-Dev/openmaker/issues/2466)).
+  Through XWayland:
   - **Scale** comes from the X server: XSETTINGS `Xft/DPI`, then the
     `Xft.dpi` resource, then each monitor's size in RandR (winit 0.30: its
     pixel density over 96 dpi, rounded to twelfths, at least 1), unless
@@ -3498,10 +3570,36 @@ OpenMaker's runtime (`om-gui` `web_viewer`, the `web-viewer` feature):
   are children of the root's native window at the objects' places there,
   clipped to the egui window's content, and they hide under whatever egui
   paints above that window (another embedded window raised over it, menus,
-  pop-ups); the root's own views hide under the embedded window. A test
-  checks the native windows in eframe's real event loop under Xvfb, and
-  another, on all three desktops, renders a page in a second window's List
-  rows, each row its own record's, with native and with embedded viewports
+  pop-ups); the root's own views hide under the embedded window. A card
+  window is drawn on an egui layer of its own over its parent's layout
+  area, in the parent's viewport: its views are children of that
+  viewport's native window at the objects' places on the card, clipped to
+  the card, and they hide under what egui paints above the card's layer,
+  not under that layer itself or its own sublayers (the card's layout and
+  its close box). A native view (the X11 backend, macOS, Windows) lies
+  over everything egui paints and takes the pointer there, so one under
+  the close box starts below the button: only its shown part is cut, and
+  the page keeps its place. A viewer that ends above the button's bottom
+  edge shows no page at all, and one that only touches the button's edge
+  is cut too. A painted page (the Wayland backend) stays
+  whole under the close box, which paints above it. This is OpenMaker's
+  choice. The parent's views, and a card's under another card, hide while
+  the card is over them.
+  [Documented] Claris's "About window styles" describes a card as showing
+  the active layout, with scroll bars when the layout is larger, and names
+  no object a card leaves out; FileMaker's pages on a card are
+  unmeasured. A test checks the native windows in eframe's real event
+  loop under Xvfb, and another, on all three desktops, renders a page in a
+  second window's List rows, each row its own record's, with native and
+  with embedded viewports, and on a card over the app's window, whose
+  close box lies over a row's viewer; on Linux a real click on that close
+  box then closes the card, and the page the card covered shows, painted,
+  as it does again once something egui drew over it has gone. On X11 it
+  also opens the second window at 200% and changes its zoom to 100% and
+  back: at each level each row's page has the viewer's size and left
+  edge at that zoom, lies a row's height below the one before, fills its
+  frame edge to edge, and shows nowhere outside it
+  ([#1046](https://github.com/OpenMaker-Dev/openmaker/issues/1046))
   (`tests/web_viewer_windows_native.rs`).
 - [Documented] [Claris, Working with web viewers on layouts](https://help.claris.com/en/pro-help/content/web-viewers.html)
   describes pages in Form and List; in Table view only in the header,
@@ -3556,12 +3654,10 @@ OpenMaker's runtime (`om-gui` `web_viewer`, the `web-viewer` feature):
   once). A callback is routed by the view's window id, window UUID, session
   epoch, file, layout and object; one from a destroyed view, a closed
   window or an earlier session is dropped.
-- Not yet: pages on cards (a card's own layer counts as
-  covering them: [#1028](https://github.com/OpenMaker-Dev/openmaker/issues/1028)), Find mode's "Display content in Find
-  mode", progress bar and status messages, `GetLayoutObjectAttribute`'s
-  `source`/`content` of a live page, `fmp:` URLs from pages, Reset clearing
-  the history, and layout objects stacked above a viewer (the native view
-  covers them).
+- Not yet: Find mode's "Display content in Find mode", progress bar and
+  status messages, `GetLayoutObjectAttribute`'s `source`/`content` of a
+  live page, `fmp:` URLs from pages, Reset clearing the history, and
+  layout objects stacked above a viewer (the native view covers them).
 
 ### 9.7 Icons and glyphs
 
@@ -4898,7 +4994,8 @@ name 26.0.3.307a.
    `maxWidth`, `FMLayout::OpenResponsive`).
 4. Binary formats of the per-object records in 5.5 (calc storage, extended
    attributes) and of `KExternalOptions` for charts; external object
-   four-char codes other than `WEBV` (web viewers: 9.6). (Script trigger lists: resolved in
+   four-char codes other than `WEBV` (web viewers: 9.6) and `CHRT` (charts:
+   9.5), and a chart's `externalObj` subtype and flags. (Script trigger lists: resolved in
    [file-metadata.md](file-metadata.md) section 7.)
 5. Remaining text object/name storage variants and unmodeled styled-text
    attributes (`CharacterStyle::Read`, `ParagraphStyle::Read`); character
@@ -4938,6 +5035,21 @@ name 26.0.3.307a.
     hover first, ties U), what a press dragged off the button shows, and
     whether a press begun elsewhere hovers it
     ([#2143](https://github.com/OpenMaker-Dev/openmaker/issues/2143)).
+17. Whether FileMaker Pro draws a field without the keyboard focus in its
+    Hover state (2) in Browse and Find (6.4), whether a checkbox set's
+    items take it, whether an object over the field stops it, and which
+    of the six starters' field styles store a Hover state; 6.1 shows one
+    theme style that does
+    ([#2309](https://github.com/OpenMaker-Dev/openmaker/issues/2309)).
+18. How FileMaker Pro draws an image fill whose `Image.libraryKey` names a
+    file library item (6.6): the `type` values of a gradient and of an
+    image, the stored values of `BackgroundSize.sizeValue`,
+    `BackgroundPosition.positionValue` and `BackgroundRepeat` (properties
+    2 to 4) for each of the Inspector's image fill options, whether its
+    slice option stores a border image (36 to 40), and how an oval or a
+    rounded frame clips the image
+    ([#2436](https://github.com/OpenMaker-Dev/openmaker/issues/2436)).
+    No file with an image fill has been read.
 
 ## 13. Implications for OpenMaker
 

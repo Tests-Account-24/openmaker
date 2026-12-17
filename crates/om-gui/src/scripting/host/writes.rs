@@ -29,11 +29,11 @@
 use om_data::calc::eval::CalcHost;
 use om_data::calc::{Ctx, Text, Value};
 use om_data::host::FieldClass;
-use om_data::runtime::{ErrorCode, FieldRef, Fields, HostError, HostResult, Mode};
+use om_data::runtime::{ErrorCode, FieldRef, HostError, HostResult, Mode};
 
 use super::portals::{InsertEditor, Target};
 use super::{data_error, WorkerHost, FIELD_LOCKED};
-use crate::scripting::{DraftKey, InsertedEntry};
+use crate::scripting::{DraftKey, InsertedEntry, InsertedLine};
 
 /// "Repetition number is invalid" (Set Field past the field's
 /// repetitions, as on FileMaker Server).
@@ -120,9 +120,9 @@ impl WorkerHost<'_> {
         self.write_field_to(field, value, assignment, None)
     }
 
-    /// A field entered by Insert Calculated Result is saved on exit.
-    /// Reuse an existing draft so the row keeps its identity and any
-    /// other assignments through field exit and commit.
+    /// A field entered by Insert Calculated Result or Insert Text is saved
+    /// on exit. Reuse an existing draft so the row keeps its identity and
+    /// any other assignments through field exit and commit.
     pub(super) fn insert_portal_value(
         &mut self,
         field: FieldRef,
@@ -159,12 +159,14 @@ impl WorkerHost<'_> {
             .get_mut(index)
             .ok_or(HostError::Unsupported)?;
         if let Some(original) = original {
+            let written = draft.cells.get(&field.field).cloned();
             draft.inserted.insert(
                 field.field,
                 InsertedEntry {
                     original,
                     key: DraftKey::fresh(),
                     scripted: None,
+                    written,
                 },
             );
         }
@@ -175,6 +177,10 @@ impl WorkerHost<'_> {
             draft.first_totals.remove(&field.field);
         }
         if matches!(target, Target::Create) {
+            draft.inserted_line = Some(InsertedLine {
+                field: field.field,
+                left: false,
+            });
             row.identity = Some(crate::scripting::PortalIdentity::New(draft.key));
         }
         row.field = Some(object);
@@ -237,6 +243,7 @@ impl WorkerHost<'_> {
                 InsertedEntry {
                     original,
                     key: DraftKey::fresh(),
+                    written: scripted.clone(),
                     scripted,
                 },
             );
@@ -361,14 +368,15 @@ impl WorkerHost<'_> {
         // latest write alone (`DataProvider::write_record`). A history
         // assignment below writes its own style. The commit compares the
         // current record's styles with its stored cell, a new record's
-        // with none; elsewhere only the value the field holds is written.
+        // with none. A related field or portal row's record is found only
+        // when it is written below, so its styled text is not compared
+        // with another record's cell and is refused even if it matches.
         let state = &self.s.file.window.state;
-        let saved = state.record.filter(|_| !state.uncommitted.new);
         let elsewhere = related || target.is_some();
+        let saved = state
+            .record
+            .filter(|_| !state.uncommitted.new && !elsewhere);
         let styled = self.new_styles(written, |host| {
-            if elsewhere {
-                return host.field_value_of(field).ok();
-            }
             saved
                 .and_then(|record| u64::try_from(record).ok())
                 .and_then(|record| host.stored_values(table, record))
@@ -376,8 +384,7 @@ impl WorkerHost<'_> {
         });
         if !matches!(styled, Ok(None))
             && (def.value_type != om_data::calc::ValueType::Text
-                || related
-                || target.is_some()
+                || elsewhere
                 || self.s.file.transaction.is_some())
         {
             return Err(ErrorCode::UNAVAILABLE.into());

@@ -38,10 +38,11 @@ install -D -m 644 -t "$doc/egui-fonts" "$egui_fonts"/*.txt
 {
     cat LICENSE
     echo
-    echo "om-gui embeds fonts under their own licenses: Inter and Liberation Sans"
-    echo "(*-LICENSE.txt here) and egui's built-in fonts, Hack, Ubuntu Light, Noto"
-    echo "Emoji, emoji-icon-font and egui-icons (egui-fonts/). om-gui and om-server"
-    echo "embed Unicode collation data under the Unicode License (LICENSE-UNICODE)."
+    echo "om-gui embeds fonts under their own licenses: Inter, Liberation Sans and a"
+    echo "subset of Noto Sans (*-LICENSE.txt here), and egui's built-in fonts, Hack,"
+    echo "Ubuntu Light, Noto Emoji, emoji-icon-font and egui-icons (egui-fonts/)."
+    echo "om-gui and om-server embed Unicode collation data under the Unicode"
+    echo "License (LICENSE-UNICODE)."
 } >"$doc/copyright"
 
 # Libraries the binaries link, from their ELF headers (DEBIAN/ marks the

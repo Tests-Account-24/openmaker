@@ -667,10 +667,10 @@ impl NativeProvider {
             owner.invalidate_calc_data();
             owner.mod_counts.remove(&(wire, id));
             if let Some(seen) = seen {
-                owner.mod_counts.insert((wire, id), seen);
+                owner.saw_version((wire, id), seen);
             }
             let value = operation(owner, wire)?;
-            Ok((value, owner.mod_counts.get(&(wire, id)).copied()))
+            Ok((value, owner.last_version((wire, id))?))
         });
         let (value, version) = result?;
         // Confirmed deletion drops the client's version too. A refused or
@@ -699,7 +699,7 @@ impl NativeProvider {
             owner.invalidate_calc_data();
             let record = create(owner, wire)?;
             let id = u64::try_from(record.id).map_err(|_| DataError::new("Invalid record ID."))?;
-            Ok((record, id, owner.mod_counts.get(&(wire, id)).copied()))
+            Ok((record, id, owner.last_version((wire, id))?))
         })?;
         if let Some(version) = version {
             // The creating window has seen what it wrote.
@@ -1181,6 +1181,9 @@ impl NativeProvider {
         record: u64,
         txn: u32,
     ) -> Result<Option<u64>, DataError> {
+        // A lock can report zero for a malformed stored count. Refuse
+        // even a delete before taking that lock.
+        self.last_version((table, record))?;
         let record_key = serial::encode(record);
         let path: [&[u8]; 3] = [&key_bytes(table), &[RECORDS], &record_key];
         let reply = self
@@ -2085,23 +2088,27 @@ impl NativeProvider {
     /// what the window it comes from answers for its formulas
     /// ([`Self::origin_context`]). Returns the record as stored. `typed`:
     /// the cells the user typed, checked against a related-values list by a
-    /// user's rules (#1074).
+    /// user's rules (#1074); `entered`: those holding the user's own entry
+    /// (`ScriptWrite::entered`, [`Entry::entered_cells`]).
     pub(crate) fn script_native_record(
         &mut self,
         table: u64,
         record: Option<i64>,
-        (cells, typed): (&BTreeMap<u64, Option<String>>, &BTreeSet<u64>),
+        cells: (
+            &BTreeMap<u64, Option<String>>,
+            &BTreeSet<u64>,
+            &BTreeSet<u64>,
+        ),
         skip_validation: bool,
         origin: Origin,
     ) -> Result<Record, DataError> {
         self.require_open()?;
         if self.in_transaction() {
-            return self.hold_script(table, record, (cells, typed), origin);
+            return self.hold_script(table, record, cells, origin);
         }
         let (table, plan) = self.table_plan(table)?;
         let write = (record, origin.prepared, origin.creation);
         let context = self.origin_context(&plan, origin)?;
-        let cells = (cells, typed);
         self.script_table_record(&table, &plan, write, cells, skip_validation, context)
     }
 
@@ -2197,11 +2204,18 @@ impl NativeProvider {
         table: &Table,
         plan: &RecordPlan,
         (record, prepared, creation): (Option<i64>, Option<om_data::PreparedId>, RecordCreation),
-        (cells, typed): (&BTreeMap<u64, Option<String>>, &BTreeSet<u64>),
+        (cells, typed, entered): (
+            &BTreeMap<u64, Option<String>>,
+            &BTreeSet<u64>,
+            &BTreeSet<u64>,
+        ),
         skip_validation: bool,
         context: WriteContext,
     ) -> Result<Record, DataError> {
-        let entry = script_entry(skip_validation, record.is_none());
+        let entry = Entry {
+            entered_cells: Some(entered),
+            ..script_entry(skip_validation, record.is_none())
+        };
         let mut environment = self.rule_environment(table.id, plan, context)?;
         if let Some(id) = prepared {
             if plan.has_global_auto_entry(entry) {
@@ -2219,6 +2233,13 @@ impl NativeProvider {
             let reuse = self.preview_reuse(id, table.id, &on_creation)?;
             environment.serials = reuse.serials;
             reuse.stamp.apply(&mut environment);
+            // A refusal before op71 leaves the preview for another attempt.
+            // Replay its samples, keeping new draws private to this write.
+            // At op71 create_with consumes the preview, so no copy needs
+            // to be adopted by a held record.
+            if let Some(clock) = &mut environment.context.creation_utc_clock {
+                *clock = clock.private_copy();
+            }
         }
         let txn = self.new_transaction();
         let result = (|| match record {
@@ -2415,29 +2436,28 @@ impl NativeProvider {
         self.require_open()?;
         let record = u64::try_from(record_id).map_err(|_| DataError::new("Invalid record ID."))?;
         let txn = self.new_transaction();
-        let result = self.delete(table, record, txn);
+        let result = self.lock_record(table, record, txn).and_then(|version| {
+            if version.is_none() {
+                return Err(DataError::with_code(
+                    RECORD_MISSING,
+                    "This record no longer exists.",
+                ));
+            }
+            self.delete_locked(table, record, txn)
+        });
         self.end_transaction(txn);
-        let held = result?;
-        // The deleted record's container values (containers.md 7.3).
-        if let (Some(texts), Some(def)) = (held, self.catalog.table(table).cloned()) {
-            let members = super::containers::references(&def, &texts, None);
-            self.release_members(table, members);
-        }
+        self.release_members(table, result?);
         Ok(())
     }
 
-    fn delete(
+    /// Delete just this record under its existing lock. Only verified
+    /// absence authorizes releasing its stored members (containers.md 7.3).
+    pub(super) fn delete_locked(
         &mut self,
         table: u64,
         record: u64,
         txn: u32,
-    ) -> Result<Option<BTreeMap<u64, String>>, DataError> {
-        if self.lock_record(table, record, txn)?.is_none() {
-            return Err(DataError::with_code(
-                RECORD_MISSING,
-                "This record no longer exists.",
-            ));
-        }
+    ) -> Result<Vec<Vec<u8>>, DataError> {
         // The lock protects the ownership snapshot: another client may
         // have replaced a container before we acquired it.
         let held = self
@@ -2451,7 +2471,10 @@ impl NativeProvider {
             return Err(DataError::new("The server did not delete this record."));
         }
         self.wrote_version((table, record), None);
-        Ok(held)
+        Ok(match (held, self.catalog.table(table)) {
+            (Some(texts), Some(def)) => super::containers::references(def, &texts, None),
+            _ => Vec::new(),
+        })
     }
 }
 

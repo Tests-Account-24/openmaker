@@ -25,6 +25,91 @@ fn malformed(page: &Page, why: &'static str) -> Error {
     fault(page.number(), page.hash(), Fault::Malformed(why))
 }
 
+/// What a page says each page it refers to must be, by the rules a read
+/// checks (format section 2.7): a child of an index page, at `level` and
+/// written by entry `stamp`, and never an empty leaf; or an overflow page
+/// holding `len` bytes of its owner's stream, written no later than its
+/// owner (`by`). A read checks each page against it before using it, and
+/// so does a copy of another server's state, with these same functions,
+/// before it takes or keeps a page (`crate::copy`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Below {
+    Child { level: u8, stamp: u64 },
+    Overflow { len: usize, by: u64 },
+}
+
+impl Below {
+    /// What `page` says of each page it refers to, in the order of
+    /// [`Page::references`]: an index page's children, then its
+    /// separators' overflow pages; a leaf's items' overflow pages.
+    pub(crate) fn of(page: &Page) -> Vec<Below> {
+        let mut out = Vec::new();
+        let by = page.written();
+        let spill = |out: &mut Vec<Below>, refs: usize, rest: usize| {
+            for i in 0..refs {
+                let len = rest.saturating_sub(i * OVERFLOW_DATA).min(OVERFLOW_DATA);
+                out.push(Below::Overflow { len, by });
+            }
+        };
+        match page.kind() {
+            PageKind::Leaf => {
+                for i in 0..page.count() {
+                    let item = page.item(i);
+                    let rest = (item.key_len + item.value_len).saturating_sub(SPILL_INLINE);
+                    spill(&mut out, item.refs.len(), rest);
+                }
+            }
+            PageKind::Index => {
+                for i in 0..page.count() {
+                    out.push(Below::Child {
+                        level: page.level().saturating_sub(1),
+                        stamp: page.child(i).stamp,
+                    });
+                }
+                for i in 1..page.count() {
+                    if let Some(s) = page.child(i).separator {
+                        spill(&mut out, s.refs.len(), s.len.saturating_sub(SPILL_INLINE));
+                    }
+                }
+            }
+            PageKind::Overflow => {}
+        }
+        out
+    }
+
+    /// Why `page` is not what its parent says it is; `None` when it is.
+    pub(crate) fn fault(&self, page: &Page) -> Option<&'static str> {
+        match *self {
+            Below::Child { level, stamp } => child_fault(page, level, stamp, true),
+            Below::Overflow { len, by } => (page.kind() != PageKind::Overflow
+                || page.data().len() != len
+                || page.written() > by)
+                .then_some("an overflow page that does not fit its item"),
+        }
+    }
+}
+
+/// Why `page` is not a page at `level` written by entry `stamp`, as its
+/// parent (or, `below_root` false, a version) names it; a leaf below the
+/// root is never empty (format section 2.7). `None` when it is.
+fn child_fault(page: &Page, level: u8, stamp: u64, below_root: bool) -> Option<&'static str> {
+    let kind = if level == 0 {
+        PageKind::Leaf
+    } else {
+        PageKind::Index
+    };
+    if page.kind() != kind || page.level() != level {
+        return Some("not at the level its parent puts it");
+    }
+    if page.written() != stamp {
+        return Some("not written by the entry its parent names");
+    }
+    if below_root && page.count() == 0 {
+        return Some("an empty leaf below the root");
+    }
+    None
+}
+
 /// A key or separator as its page holds it: the bytes the page holds, its
 /// whole length, and the overflow pages that hold the rest of its stream.
 #[derive(Clone, Copy)]
@@ -147,22 +232,8 @@ impl<'s, S: PageStore + ?Sized> Pages<'s, S> {
         below_root: bool,
     ) -> Result<Arc<Page>> {
         let page = self.read(number, hash)?;
-        let kind = if level == 0 {
-            PageKind::Leaf
-        } else {
-            PageKind::Index
-        };
-        if page.kind() != kind || page.level() != level {
-            return Err(malformed(&page, "not at the level its parent puts it"));
-        }
-        if page.written() != stamp {
-            return Err(malformed(
-                &page,
-                "not written by the entry its parent names",
-            ));
-        }
-        if below_root && page.count() == 0 {
-            return Err(malformed(&page, "an empty leaf below the root"));
+        if let Some(why) = child_fault(&page, level, stamp, below_root) {
+            return Err(malformed(&page, why));
         }
         Ok(page)
     }
@@ -237,15 +308,12 @@ impl<'s, S: PageStore + ?Sized> Pages<'s, S> {
     fn overflow(&self, refs: Refs<'_>, i: usize, rest: usize, page: &Page) -> Result<Arc<Page>> {
         let (number, hash) = refs.get(i);
         let over = self.read(number, hash)?;
-        let expected = (rest - i * OVERFLOW_DATA).min(OVERFLOW_DATA);
-        if over.kind() != PageKind::Overflow
-            || over.data().len() != expected
-            || over.written() > page.written()
-        {
-            return Err(malformed(
-                &over,
-                "an overflow page that does not fit its item",
-            ));
+        let below = Below::Overflow {
+            len: (rest - i * OVERFLOW_DATA).min(OVERFLOW_DATA),
+            by: page.written(),
+        };
+        if let Some(why) = below.fault(&over) {
+            return Err(malformed(&over, why));
         }
         Ok(over)
     }

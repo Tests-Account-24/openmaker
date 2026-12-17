@@ -189,7 +189,7 @@ mod shadow;
 pub use shadow::ShadowCounts;
 #[cfg(all(test, target_os = "linux"))]
 mod backing_timings;
-#[cfg(test)]
+#[cfg(all(test, target_os = "linux"))]
 mod commit_timings;
 #[cfg(debug_assertions)]
 mod copies;

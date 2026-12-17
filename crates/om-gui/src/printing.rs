@@ -608,20 +608,14 @@ fn lp_command(pdf: &Path, options: &Options, paper: &PageSize, title: &str) -> C
     // The sheet, not the page in layout points (Page Setup's scale).
     let (sheet_width, sheet_height) = paper.sheet();
     let (w, h) = (sheet_width.min(sheet_height), sheet_width.max(sheet_height));
-    let media = [
-        (612.0, 792.0, "Letter"),
-        (612.0, 1008.0, "Legal"),
-        (792.0, 1224.0, "Tabloid"),
-        (595.2756, 841.8898, "A4"),
-        (841.8898, 1190.5512, "A3"),
-        (419.5276, 595.2756, "A5"),
-    ]
-    .into_iter()
-    .find(|(a, b, _)| (w - a).abs() < 0.1 && (h - b).abs() < 0.1)
-    .map_or_else(
-        || format!("Custom.{w:.4}x{h:.4}"),
-        |(_, _, name)| name.into(),
-    );
+    // CUPS's names for Page Setup's papers; a sheet within half a point
+    // of one is that paper, as Page Setup shows it.
+    let media = match om_layout::paper::Paper::of(w, h).map(|p| p.name) {
+        Some("US Letter") => "Letter".into(),
+        Some("US Legal") => "Legal".into(),
+        Some(name) => name.into(),
+        None => format!("Custom.{w:.4}x{h:.4}"),
+    };
     command.arg("-o").arg(format!("media={media}"));
     command.arg("-o").arg(if sheet_width > sheet_height {
         "orientation-requested=4"
