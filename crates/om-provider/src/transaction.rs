@@ -1473,7 +1473,13 @@ impl NativeProvider {
             };
             let mut row = held_row(&stored_record(record, &node));
             for (cell, value) in over {
-                // A held value or clearing replaces the stored cell, read or not.
+                // The commit compares a held value with the stored text it
+                // read, which has none for an unread cell, and drops an empty
+                // one as unchanged (`changed_values`): the cell keeps its
+                // stored bytes. Only a value that is not empty replaces it.
+                if row.unread.contains(&cell) && value.as_deref().is_none_or(str::is_empty) {
+                    continue;
+                }
                 row.unread.remove(&cell);
                 match value {
                     Some(text) => row.cells.insert(cell, text),

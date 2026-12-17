@@ -620,8 +620,11 @@ fn time_and_timestamp_lookups_copy_their_stored_text_in_a_local_file() {
 /// reopening. In the `held` cases one transaction renames both the note
 /// and the task, and the lookup reads the note as the commit prepared it
 /// (`held-note-first`; `held-note-unchanged`, its name set to what it was)
-/// or as the transaction holds it (`held-task-first`): the commit refuses
-/// with 3 and neither record changes.
+/// or as the transaction holds it (`held-task-first`). In `held-task-clear`
+/// and `held-task-empty` the task is renamed first and the unreadable cell
+/// is then cleared, which the commit drops as unchanged: the held note
+/// still reads it as unread. In each the commit refuses with 3, neither
+/// record changes, and the note still stores the unreadable byte.
 #[test]
 fn time_lookups_refuse_what_they_cannot_copy_in_a_local_file() {
     use fixture::{BODY, NAME, NOTES, NOTES_OCCURRENCE, OCCURRENCE};
@@ -655,21 +658,35 @@ fn time_lookups_refuse_what_they_cannot_copy_in_a_local_file() {
             text_cell("13:45:30"),
             unread(),
             None,
-            &[("Notes", "Hello"), ("Tasks", "Hello")],
+            &[("Body", Some("Hello")), ("Name", Some("Hello"))],
         ),
         (
             "held-note-unchanged",
             text_cell("13:45:30"),
             unread(),
             None,
-            &[("Notes", "Hi"), ("Tasks", "Hi")],
+            &[("Body", Some("Hi")), ("Name", Some("Hi"))],
         ),
         (
             "held-task-first",
             text_cell("13:45:30"),
             unread(),
             None,
-            &[("Tasks", "Hello"), ("Notes", "Hello")],
+            &[("Name", Some("Hello")), ("Body", Some("Hello"))],
+        ),
+        (
+            "held-task-clear",
+            text_cell("13:45:30"),
+            unread(),
+            None,
+            &[("Name", Some("Hi")), ("Made", None)],
+        ),
+        (
+            "held-task-empty",
+            text_cell("13:45:30"),
+            unread(),
+            None,
+            &[("Name", Some("Hi")), ("Made", Some(""))],
         ),
         (
             "unkeyed",
@@ -686,6 +703,7 @@ fn time_lookups_refuse_what_they_cannot_copy_in_a_local_file() {
             &[],
         ),
     ] {
+        let unread_source = made == unread();
         let path = folder.file(&format!("{tag}.fmp12"), PASSWORD, |root| {
             fixture::add_field(root, NOTES, WHEN, "When", 1, 4, 0, 0, 0);
             fixture::add_field(root, NOTES, MADE, "Made", 1, 5, 0, 0, 0);
@@ -732,12 +750,12 @@ fn time_lookups_refuse_what_they_cannot_copy_in_a_local_file() {
             provider
                 .begin_transaction(TransactionOptions::default())
                 .unwrap();
-            for &(table, value) in held {
-                let (layout, record, field) = match table {
-                    "Notes" => (notes, 1, "Body"),
-                    _ => (tasks, 2, "Name"),
+            for &(field, value) in held {
+                let (layout, record) = match field {
+                    "Name" => (tasks, 2),
+                    _ => (notes, 1),
                 };
-                let change = FieldChanges::from([(field.to_owned(), Some(value.to_owned()))]);
+                let change = FieldChanges::from([(field.to_owned(), value.map(str::to_owned))]);
                 provider.update_record(layout, record, change).unwrap();
             }
             provider.commit_transaction(false)
@@ -775,6 +793,18 @@ fn time_lookups_refuse_what_they_cannot_copy_in_a_local_file() {
             assert_eq!(found, Ok(vec![2]), "{tag}");
         }
         provider.close();
+        if unread_source {
+            let file = om_hbam::HbamFile::open(&path).unwrap();
+            let tree = file.key_tree().unwrap();
+            let (notes, made) = (
+                om_hbam::slot::uint_segment(NOTES),
+                om_hbam::slot::uint_segment(MADE),
+            );
+            let note = om_hbam::serial::encode(1);
+            let cell = tree.node(&[&notes, &[5], &note, &made]);
+            let bytes = cell.and_then(|n| n.assembled()).map(|v| v.to_vec());
+            assert_eq!(bytes, Some(vec![0x54]), "{tag}");
+        }
     }
 }
 
