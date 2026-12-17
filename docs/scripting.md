@@ -178,6 +178,31 @@ error 3 ([#372](https://github.com/OpenMaker-Dev/openmaker/issues/372)). The ste
 a-f in upper case ([#371](https://github.com/OpenMaker-Dev/openmaker/issues/371)), and pasting the step as FileMaker XML
 refuses its callback ([#370](https://github.com/OpenMaker-Dev/openmaker/issues/370)).
 
+On Windows, Send Event (57) asks Windows to open one document or application,
+or to print one document with its registered application. A File source
+uses the first existing drive path in the step's list after variable
+expansion. Text and Calculation take an absolute Windows path. Enclose it
+in double quotes if it contains spaces. A missing file or an unquoted
+space gives error 100 ([Windows trials](re/script-steps.md) 12.3).
+
+OpenMaker always shows the path and asks before handing the file to
+Windows, even with error capture on. Cancel gives 1. Printing requires
+printing privileges. The foreground option asks Windows to activate the
+application or leave it in the background. A successful step means Windows
+accepted the request. It does not establish that the application opened the
+document or completed a print job.
+
+OpenMaker uses the user's file type selection, falling back to the registered
+extension class when there is no selection. It passes the class and file
+separately so that opening the Windows app chooser alone cannot count as a
+successful handoff. Policy overrides and the user selection's hash are
+not checked. Unknown handlers, unsupported events, wait or copy requests,
+command arguments and network share paths are outside this implementation
+([#92](https://github.com/OpenMaker-Dev/openmaker/issues/92)). OpenMaker
+does not run a command line. File and Calculation sources, successful
+printing, application launch and foreground behavior have not been
+compared with FileMaker Pro. Other desktops and the server return error 3.
+
 Send Mail (63) through the email client, with dialog, opens a new message
 in the system's mail client on the desktop: a `mailto:` URL (RFC 6068,
 `om_url::mailto`) with the To, CC, BCC, subject and message the step's
