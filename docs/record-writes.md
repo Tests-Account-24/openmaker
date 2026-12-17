@@ -2783,10 +2783,14 @@ the starting occurrence, must be as FileMaker Pro writes them. It holds:
   related cell whose stored text the host cannot read (malformed bytes),
   which is not copied as empty, also when the transaction holds the
   related record or clears that cell (the commit leaves a cleared
-  unreadable cell as stored). On OpenMaker Server that includes styled
+  unreadable cell as stored; white space typed into a date, time or
+  timestamp field clears it). On OpenMaker Server that includes styled
   Text, which its scripts cannot read yet
   ([#1428](https://github.com/OpenMaker-Dev/openmaker/issues/1428)), so
-  a server lookup of a styled Text cell refuses with 3. A related date,
+  a server lookup of a styled Text cell refuses with 3. On the desktop a
+  lookup reads a cell the transaction holds as the commit stores it:
+  text typed into a date, time or timestamp field as data entry reads
+  it. A related date,
   time or timestamp field holding text that is not of its type refuses
   the write with error 3
   (the desktop reads it as an invalid date or as text, OpenMaker

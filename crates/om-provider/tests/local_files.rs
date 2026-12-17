@@ -623,8 +623,13 @@ fn time_and_timestamp_lookups_copy_their_stored_text_in_a_local_file() {
 /// or as the transaction holds it (`held-task-first`). In `held-task-clear`
 /// and `held-task-empty` the task is renamed first and the unreadable cell
 /// is then cleared, which the commit drops as unchanged: the held note
-/// still reads it as unread. In each the commit refuses with 3, neither
-/// record changes, and the note still stores the unreadable byte.
+/// still reads it as unread. So does white space typed into it
+/// (`held-task-space`, `held-task-blank`: a tab, a space and an ideographic
+/// space), which data entry reads as empty in a timestamp field. In each
+/// the commit refuses with 3, neither record changes, and the note still
+/// stores the unreadable byte. In `held-task-typed` a readable note's
+/// timestamp is typed with a two-digit year, which the lookup copies as the
+/// note stores it, with its four-digit year.
 #[test]
 fn time_lookups_refuse_what_they_cannot_copy_in_a_local_file() {
     use fixture::{BODY, NAME, NOTES, NOTES_OCCURRENCE, OCCURRENCE};
@@ -687,6 +692,27 @@ fn time_lookups_refuse_what_they_cannot_copy_in_a_local_file() {
             unread(),
             None,
             &[("Name", Some("Hi")), ("Made", Some(""))],
+        ),
+        (
+            "held-task-space",
+            text_cell("13:45:30"),
+            unread(),
+            None,
+            &[("Name", Some("Hi")), ("Made", Some(" "))],
+        ),
+        (
+            "held-task-blank",
+            text_cell("13:45:30"),
+            unread(),
+            None,
+            &[("Name", Some("Hi")), ("Made", Some("\t \u{3000}"))],
+        ),
+        (
+            "held-task-typed",
+            text_cell("13:30"),
+            text_cell("1/1/2020 12:00:00"),
+            Some(("13:30", "1/2/2026 1:30 PM")),
+            &[("Name", Some("Hi")), ("Made", Some("1/2/26 13:30:00"))],
         ),
         (
             "unkeyed",
