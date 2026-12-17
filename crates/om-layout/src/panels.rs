@@ -47,8 +47,9 @@ pub struct PanelContents {
     initial: BTreeMap<u64, u64>,
     popovers: BTreeSet<u64>,
     /// Tab and slide panels that no control claims ([`control_panels`])
-    /// but that a control lists or names as its parent. Browse never draws
-    /// one through a control, so neither do the canvas and traversal.
+    /// and whose parent is a tab or slide control, or is missing while a
+    /// control lists them. Browse never draws one, so neither do the canvas
+    /// and traversal. A panel whose parent is a group still shows.
     rejected: BTreeSet<u64>,
 }
 
@@ -99,21 +100,24 @@ impl PanelContents {
                 contents.initial.insert(control.id, initial);
             }
         }
-        let control = |id: &u64| {
-            index.get(id).is_some_and(|o| {
-                matches!(o.kind(), ObjectKind::TabControl | ObjectKind::SlideControl)
-            })
+        let control = |o: &LayoutObject| {
+            matches!(o.kind(), ObjectKind::TabControl | ObjectKind::SlideControl)
         };
         let listed: BTreeSet<u64> = index
             .values()
-            .filter(|o| control(&o.id))
+            .filter(|o| control(o))
             .flat_map(|o| o.children.iter().copied())
             .collect();
+        // Browse draws a panel through the container it names as its parent,
+        // which may be a group even when a control also lists it.
         contents.rejected = index
             .values()
             .filter(|o| matches!(o.kind(), ObjectKind::TabPanel | ObjectKind::SlidePanel))
             .filter(|o| !contents.controls.contains_key(&o.id))
-            .filter(|o| listed.contains(&o.id) || o.parent.as_ref().is_some_and(control))
+            .filter(|o| match o.parent.and_then(|parent| index.get(&parent)) {
+                Some(parent) => control(parent),
+                None => listed.contains(&o.id),
+            })
             .map(|o| o.id)
             .collect();
         if !contents.controls.is_empty()
@@ -274,5 +278,51 @@ mod tests {
         assert!(contents.visible(4, &front, &previewed));
         assert!(contents.visible(6, &front, &previewed));
         assert!(contents.visible(7, &front, &closed));
+    }
+
+    /// The decoder makes the first container that lists an object its
+    /// parent. Group 9, stored first, lists tab panel 2, which holds field
+    /// 4; tab control 1 lists panels 2 and 3 and fronts 3. Panel 2 is the
+    /// group's, so Browse draws it and its field through the group, and the
+    /// canvas and traversal must show them too, while the control fronts 3.
+    #[test]
+    fn a_panel_a_group_holds_shows_when_a_control_also_lists_it() {
+        use crate::encode::{bytes, uint};
+
+        let object = |kind, id, children: &[u64]| {
+            let mut out = Vec::new();
+            uint(1, kind, &mut out);
+            uint(2, id, &mut out);
+            for &child in children {
+                uint(6, child, &mut out);
+            }
+            out
+        };
+        let mut control = object(11, 1, &[2, 3]);
+        let mut tab = Vec::new();
+        uint(5, 3, &mut tab);
+        uint(6, 3, &mut tab);
+        bytes(13, &tab, &mut control);
+        let mut store = Vec::new();
+        uint(1, 9, &mut store);
+        uint(1, 1, &mut store);
+        for o in [
+            object(8, 9, &[2]),
+            control,
+            object(12, 2, &[4]),
+            object(12, 3, &[]),
+            object(1, 4, &[]),
+        ] {
+            bytes(2, &o, &mut store);
+        }
+        let store = ObjectStore::decode(&store).unwrap();
+        assert_eq!(store.get(2).unwrap().parent, Some(9));
+        for contents in [
+            PanelContents::new(&store),
+            PanelContents::for_window(&store),
+        ] {
+            let visible = |id| contents.visible(id, &BTreeMap::new(), &BTreeSet::new());
+            assert_eq!([2, 3, 4, 9].map(visible), [true; 4]);
+        }
     }
 }

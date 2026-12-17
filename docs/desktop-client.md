@@ -693,9 +693,12 @@ field traversal, `GetLayoutObjectAttribute`, Preview, Print and PDF choose
 the front panel among these only. With a malformed list (a missing id,
 another control's panel, or tab and slide panels mixed) each view chooses
 from the same panels. A listed panel that is not the control's own never
-shows through it. Browse does not draw it there; when no control claims
-it, the Layout canvas does not draw it or what it holds, and traversal does
-not enter its fields. Reports skip one that names another parent and
+shows through it. Browse does not draw it there. When its parent is a
+control that does not claim it, or its parent is missing, the Layout canvas
+does not draw it or what it holds either, and traversal does not enter its
+fields. A panel whose parent is a group (the first container listing it in
+the file) still draws through the group in Browse and on the canvas, even
+when a control also lists it. Reports skip one that names another parent and
 refuse a slide panel in a tab control. The order of choice still
 differs by view, as for a well-formed control: after the window's own
 choice, Browse, traversal, reports and `GetLayoutObjectAttribute` take the
