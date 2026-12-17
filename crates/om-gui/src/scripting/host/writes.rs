@@ -658,8 +658,8 @@ impl WorkerHost<'_> {
     /// styles, and in Find mode, whose criterion takes the text: the
     /// caller inserts the text. A field reached by name alone takes text
     /// alone, so styled text is 3 there, and so is an insert that keeps
-    /// stored text whose formatting its value does not carry exactly,
-    /// which the write would restyle.
+    /// stored text whose formatting its value does not carry exactly, or
+    /// whose record could not be read, which the write would restyle.
     pub(super) fn styled_insert(
         &mut self,
         name: &str,
@@ -696,7 +696,8 @@ impl WorkerHost<'_> {
     /// user's typing gave it. `None` for stored text whose value does not
     /// carry its formatting exactly (`RecordValues::inexact_styles`: a
     /// color's alpha, paragraph styles, a form the record writer does not
-    /// read).
+    /// read), and when the saved record cannot be read: its text may be
+    /// the stored cell's, whose runs the write would drop.
     fn held_styles(&self, field: FieldRef, current: &str) -> Option<Text> {
         let repetition = field.repetition.max(1);
         let state = &self.s.file.window.state;
@@ -711,20 +712,18 @@ impl WorkerHost<'_> {
             .record
             .filter(|_| !state.uncommitted.new)
             .and_then(|record| u64::try_from(record).ok());
+        let Some(record) = saved else {
+            return Some(Text::plain(current));
+        };
         let table = self
             .schema()
-            .and_then(|schema| schema.table_of(field.occurrence))
-            .map(|table| table.id);
-        let stored = saved
-            .zip(table)
-            .and_then(|(record, table)| self.stored_values(table, record));
-        let held = stored
-            .as_ref()
-            .and_then(|stored| stored.get(field.field, repetition));
+            .and_then(|schema| schema.table_of(field.occurrence))?
+            .id;
+        let stored = self.stored_values(table, record)?;
+        let held = stored.get(field.field, repetition);
         match held.map(|held| self.styled_text(held)) {
             Some(held) if held.as_str() == current => {
-                let inexact = stored.is_some_and(|s| s.inexact_styles(field.field, repetition));
-                (!inexact).then_some(held)
+                (!stored.inexact_styles(field.field, repetition)).then_some(held)
             }
             _ => Some(Text::plain(current)),
         }
