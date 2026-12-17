@@ -182,8 +182,7 @@ OpenMaker does the same with the window's record session
   one of a repeating field or of a formula reading Self, a field named by
   GetField, the creation date it is combined with, a `$$` variable or the
   creation clock's Case, which keep their own rules. OpenMaker Server's
-  script engine does not keep them yet
-  ([#2328](https://github.com/OpenMaker-Dev/openmaker/issues/2328)).
+  scripts keep them by the same rule (below).
   The check against a related file's value list that comes before op71,
   and that of each later change, computes the record with the same
   clock and UUID, so it judges the values the record holds and its
@@ -311,7 +310,50 @@ comes only at the commit, it presumably sees nothing until then
     s46. Set Field of a previewed value enters that value in the record.
     Duplicate Record, the transaction's other records and unique-value
     checks use the record's own cells. The commit validates the row and
-    computes its values again using the same clock and UUID. A new
+    computes its values again using the same clock and UUID. A calculated
+    auto-entry that does not replace an existing value keeps the nonempty
+    value New Record's preview (or Duplicate Record's, after the copy)
+    gave it: later previews, an import with "Perform auto-enter options"
+    on that updates the record in the script's transaction, and the
+    commit keep it unless a step set the field itself, as the desktop
+    keeps it for a held new record (above,
+    `RecordPlan::keep_entered_at_creation`,
+    [#2328](https://github.com/OpenMaker-Dev/openmaker/issues/2328)).
+    This follows FileMaker Pro's local-file measurement; FileMaker
+    Server's engine is unmeasured here [I]. An update import with that
+    option off runs its own rules on the record, which enter no
+    auto-entered value, and stages the record as they leave it, so the
+    field stays empty (OpenMaker's choice, unmeasured). The values the
+    preview leaves out (a `Random` draw, a formula it cannot answer) are
+    computed again. So are those computed, directly or through other
+    fields, from a copied cell the server cannot read, which the preview
+    reads as empty and the commit refuses (3,
+    [#2041](https://github.com/OpenMaker-Dev/openmaker/issues/2041)),
+    those computed from a copied cell the rules are not given (a later
+    repetition, a container), which the preview and the commit read as
+    empty unless a step sets it
+    ([#2505](https://github.com/OpenMaker-Dev/openmaker/issues/2505)),
+    those computed from a copied text cell with character formatting,
+    which the preview and the commit read as empty unless a step sets it,
+    where the commit refuses an unreadable cell
+    ([#1428](https://github.com/OpenMaker-Dev/openmaker/issues/1428)),
+    and those reading `Get ( RecordNumber )` once the record has lost its
+    place, which the commit refuses too (`Get ( RecordNumber )` below).
+    The copied-cell exclusions go by field: a value computed from any
+    repetition of such a field is computed again, so one that read only a
+    readable first repetition follows a later change of it (the
+    conservative side, unmeasured).
+    A nonempty copied value of a single-repetition field whose
+    auto-entered formula does not replace it was not computed from that
+    formula's inputs, so a value computed from the copy is kept [I]. One
+    with character formatting refuses the commit (3), as the
+    server's commit refuses a formatted value it computes. Unlike the
+    desktop's New Record, the preview reads related records, so a nonempty
+    related value it gave is kept too [I]. A Set Field of a
+    field that auto-enters a variable (a creation timestamp) is entered
+    over again before the first commit, and an auto-entered value a step
+    clears is filled again, unlike the desktop's held create
+    ([#2411](https://github.com/OpenMaker-Dev/openmaker/issues/2411)). A new
     record's creation and modification timestamps are its creation time
     [I]. A global or related record can change between the preview and
     the commit. The commit also checks whether the record's creation
@@ -1986,10 +2028,13 @@ record's place in what the rules read:
   commit the number is available only if the row is still at that
   position in its table's unsorted found set and it is the sole new
   row in the commit, counting all tables and imports. A rule that
-  needs an unavailable number refuses the write with 3. The server
+  needs an unavailable number refuses the write with 3, also an
+  auto-entry that does not replace an existing value and was given the
+  number at New Record (above). The server
   stages a duplicate with its copied values. The effective write rules
-  replace a copied calculated auto-entry value in the preview and at
-  commit, including when the result is empty. An import updating a
+  replace a copied value of a calculated auto-entry that replaces an
+  existing value in the preview and at commit, including when the
+  result is empty. An import updating a
   staged duplicate protects the cells it maps from auto-entry. With
   auto-entry off it also keeps unmapped copied values. With auto-entry
   on an unmapped calculation that needs the unavailable record number
