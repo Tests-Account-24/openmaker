@@ -1578,6 +1578,13 @@ area, which scrolls by whatever wheel movement they leave (layout-model.md
 preset level, in the View menu's sequence
 ([Claris reference](https://help.claris.com/en/pro-help/content/set-zoom-level.html)).
 
+On the desktop, a trackpad scroll keeps its
+[last movement](https://github.com/OpenMaker-Dev/openmaker/issues/677)
+even when the fingers lift in the same frame. The window processes the
+movement first and ends the gesture before its next input. If momentum
+starts in the same frame, it takes over without a delayed stop. This
+timing has not been compared with FileMaker Pro.
+
 A transformed layer alone would magnify glyph bitmaps rasterized at the
 screen's ordinary density. For painted Browse text the renderer instead
 rasterizes at the final size and converts geometry back to document
