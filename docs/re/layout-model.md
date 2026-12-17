@@ -3532,8 +3532,9 @@ OpenMaker's runtime (`om-gui` `web_viewer`, the `web-viewer` feature):
   box then closes the card, and the page the card covered shows, painted,
   as it does again once something egui drew over it has gone. On X11 it
   also opens the second window at 200% and changes its zoom to 100% and
-  back: at each level each row's page fills its frame, the viewer's size
-  at that zoom, edge to edge, and shows nowhere outside it
+  back: at each level each row's page has the viewer's size and left
+  edge at that zoom, lies a row's height below the one before, fills its
+  frame edge to edge, and shows nowhere outside it
   ([#1046](https://github.com/OpenMaker-Dev/openmaker/issues/1046))
   (`tests/web_viewer_windows_native.rs`).
 - [Documented] [Claris, Working with web viewers on layouts](https://help.claris.com/en/pro-help/content/web-viewers.html)
