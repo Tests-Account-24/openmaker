@@ -6396,7 +6396,12 @@ commit's error, not 0.
   earlier start's attempts, since the open that discards a group
   checkpoints what it replayed and discarded before the first hold (before
   round 1, every start killed during an import left its attempt for every
-  later start to replay, P1-1). After starts killed with no import in
+  later start to replay, P1-1). The one exception is a start whose own
+  checkpoint, after its discard, is cut in turn: the next open replays
+  its `empty` entry, finds no group open, and takes none, so the log keeps
+  that attempt until the next checkpoint, an import's own or a clean
+  stop's (found in round 5 of the review; each name is whole all the
+  same, `an_open_after_a_kill_cut_at_every_boundary_leaves_each_name_whole`). After starts killed with no import in
   flight, what was published since the newest checkpoint: one `session`
   entry for each start since it, and what those starts imported, until a
   clean stop's checkpoint, or an import's own past half the budget, ends
