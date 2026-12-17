@@ -642,13 +642,41 @@ impl Model {
                 if group.making.is_none() {
                     return Err(Refusal::GroupKind { group: *id });
                 }
-                self.name_free(name)?;
+                // A publication that replaces removes the file the name
+                // names, as a `file` entry's *removed*, in the same entry.
+                let replaced = match flags & crate::entry::REPLACES {
+                    0 => {
+                        self.name_free(name)?;
+                        None
+                    }
+                    _ => {
+                        let old = self
+                            .files
+                            .iter()
+                            .find(|(_, f)| f.name == *name)
+                            .map(|(old, _)| *old)
+                            .ok_or_else(|| Refusal::NothingToReplace(name.clone()))?;
+                        if let Some((group, _)) = self
+                            .groups
+                            .iter()
+                            .find(|(_, g)| g.paths.iter().any(|p| p.file == old))
+                        {
+                            return Err(Refusal::FileInGroup { group: *group });
+                        }
+                        Some(old)
+                    }
+                };
+                if let Some(old) = replaced {
+                    self.files.remove(&old);
+                    self.locks.retain(|lock, _| lock.file != old);
+                    out.removed = Some(old);
+                }
                 let group = self.groups.remove(id).expect("checked");
                 self.files.insert(
                     *id,
                     File {
                         name: name.clone(),
-                        flags: *flags,
+                        flags: *flags & !crate::entry::REPLACES,
                         page0: page0.clone(),
                         nodes: group.making.unwrap_or_default(),
                     },

@@ -6095,7 +6095,7 @@ commit's error, not 0.
     tree when the import ended, and the tree's root still carries it):
     served when the `.fmp12`'s digest is the one recorded. When it
     differs, the `.fmp12` is imported again, the new import replaces the
-    store's file in one flush, and it is served: the `.fmp12`'s bytes are
+    store's file in one entry, its publication, and it is served: the `.fmp12`'s bytes are
     newer than a copy no change reached, and nothing is lost. In this
     step no file takes changes, so that is every file the store holds
     with a known source: a changed `.fmp12` is imported again at the next
@@ -6236,11 +6236,29 @@ commit's error, not 0.
   the source is read whole once more: when it moved, a `group` entry
   *discard* ends the group, and the file is not hosted at this start
   (`StoreError::SourceChanged`). Otherwise the source file records the new
-  file's id and the source's digest, and the publication is appended,
-  after a `file` entry *removed* of the file it replaces when it replaces
-  one, and flushed before the file is served: entries flushed together
-  are kept whole or not at all (section 6.12, the log's first two faults),
-  so the name never lacks its file and never names two. An import the
+  file's id and the source's digest, and the publication is appended and
+  flushed before the file is served. When the import replaces the store's
+  file, the publication carries the *replaces* flag
+  (server-storage-format.md 5.2): applying it removes the file the name
+  names and gives the name to the new one, in the one entry, so the name
+  never lacks its file and never names two, wherever the log's boundaries
+  fall. Two entries would not do: a flush is not whole or nothing, as one
+  whose entries reach past a segment's end keeps those before the end
+  when a stop cuts it before the rest (server-storage-format.md 3.8), and
+  the folder's own retries (a full batch flushed, a checkpoint taken), or
+  a discard after the next segment's creation failed, flush between two
+  entries too. Until round 5 of the review of
+  [#1872](https://github.com/OpenMaker-Dev/openmaker/pull/1872) a
+  replacement was a `file` entry *removed* followed by the publication,
+  and the boundary tests (`engine::store::folder::tests::boundaries`,
+  which place a segment's end, a full batch and a needed checkpoint
+  before each append of each of the folder's sequences in turn, and cut
+  at every disk call) found the name empty after such a cut, and after a
+  full disk or a write error at the next segment's creation without any
+  cut (round 5, finding 1). An older server refuses to replay the flag
+  (format 5.2): a store folder this server wrote opens there only while
+  no replacement waits in the log after the newest checkpoint, as after a
+  clean stop. An import the
   walk or the store refuses (`paged::ImportError`) discards its group at
   once; a discard that fails leaves the group to the next open's `empty`
   entry.

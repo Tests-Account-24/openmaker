@@ -56,6 +56,11 @@ pub const MAX_GROUP_PATHS: usize = 64;
 pub const READ_ONLY: u32 = 1;
 /// Every flag this build knows.
 pub const KNOWN_FLAGS: u32 = READ_ONLY;
+/// A publication's flag, never a file's: the group's file replaces the
+/// file the name names, which is removed in the same application
+/// (format section 5.2). A build before it refuses the entry as of flags
+/// it does not know.
+pub const REPLACES: u32 = 1 << 1;
 
 /// The kind of an entry, as the log's kind field holds it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -231,7 +236,9 @@ pub enum GroupEvent {
     NewFile,
     /// The group that is making file `id` closes: the file takes its place
     /// in the catalog, with this name, flags and page 0 (as a `file`
-    /// entry's *added*).
+    /// entry's *added*). With [`REPLACES`] among the flags it takes the
+    /// place of the file the name names, removed in the same application;
+    /// the catalog keeps the flags without it.
     Publish {
         id: u64,
         name: Vec<u8>,
@@ -464,7 +471,7 @@ impl Payload {
                     let id = group_id(r.u64()?)?;
                     let name = r.name()?;
                     let flags = r.u32()?;
-                    if flags & !KNOWN_FLAGS != 0 {
+                    if flags & !(KNOWN_FLAGS | REPLACES) != 0 {
                         return Err(PayloadError::Flags(flags));
                     }
                     GroupEvent::Publish {
@@ -629,7 +636,7 @@ impl Payload {
                 page0: p,
             }) => {
                 group_id(*id)?;
-                2 + 8 + row(n, *flags, p)?
+                2 + 8 + row(n, *flags & !REPLACES, p)?
             }
         })
     }

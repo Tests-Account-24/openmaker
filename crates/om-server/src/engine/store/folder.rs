@@ -32,7 +32,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use log::{error, info, warn};
-use om_store::entry::{Change, FileEvent, Group, GroupEvent, Payload, Step};
+use om_store::entry::{Change, Group, GroupEvent, Payload, Step, REPLACES};
 use om_store::incident::What;
 use om_store::log::LogError;
 use om_store::store::{CheckpointFailed, Opened, Store, View, WriteError};
@@ -89,6 +89,12 @@ thread_local! {
     /// that follows it: for the test of another process that makes the
     /// store in that moment.
     pub(crate) static BEFORE_CREATE: std::cell::RefCell<Option<Box<dyn FnOnce()>>> = const { std::cell::RefCell::new(None) };
+    /// Run before each try of [`Folder::append`], with the store, the
+    /// entry and whether the try is a retry: for the tests that place the
+    /// log's segment end, a full batch or a needed checkpoint before each
+    /// append of a sequence in turn.
+    #[allow(clippy::type_complexity)]
+    pub(crate) static BEFORE_APPEND: std::cell::RefCell<Option<Box<dyn FnMut(&mut Store, &Payload, bool)>>> = const { std::cell::RefCell::new(None) };
 }
 
 /// Why the store folder could not be opened, or a file not held.
@@ -1419,6 +1425,12 @@ impl Folder {
     fn append(&mut self, file: u64, payload: &Payload) -> Result<(), StoreError> {
         let (mut flushed, mut checkpointed) = (false, false);
         loop {
+            #[cfg(test)]
+            BEFORE_APPEND.with(|hook| {
+                if let Some(hook) = hook.borrow_mut().as_mut() {
+                    hook(&mut self.store, payload, flushed || checkpointed);
+                }
+            });
             match self.store.append(file, payload) {
                 Ok(_) => return Ok(()),
                 Err(WriteError::Log(LogError::BatchFull)) if !flushed => {
@@ -1502,9 +1514,10 @@ impl Folder {
     /// Import `source` as the file clients open as `name`, in place of file
     /// `replacing` when given: a group that makes a new file, its parts the
     /// walk's batches, then, when `unchanged` finds the source as it was
-    /// read first (`first`), the source file's record, and the publication
-    /// with the removal of the file it replaces, flushed. What fails before
-    /// that flush discards the group. Returns the new file's id.
+    /// read first (`first`), the source file's record, and the publication,
+    /// which removes the file it replaces in the same entry
+    /// ([`REPLACES`]), flushed. What fails before that flush discards the
+    /// group. Returns the new file's id.
     fn import<R: IoRead + Seek>(
         &mut self,
         name: &str,
@@ -1574,15 +1587,20 @@ impl Folder {
                     entry: None,
                 },
             )?;
-            if let Some(old) = replacing {
-                self.append(old, &Payload::File(FileEvent::Removed))?;
-            }
+            // A replacement is the publication itself: one entry that
+            // removes the file the name names and gives the name to the new
+            // one, so that no boundary of the log (a segment's end, a full
+            // batch, a checkpoint's flush) can fall between the two (review
+            // of #1872, round 5, finding 1).
             self.append(
                 id,
                 &Payload::Group(GroupEvent::Publish {
                     id,
                     name: name.as_bytes().to_vec(),
-                    flags: 0,
+                    flags: match replacing {
+                        Some(_) => REPLACES,
+                        None => 0,
+                    },
                     page0: walked.page_zero,
                 }),
             )?;

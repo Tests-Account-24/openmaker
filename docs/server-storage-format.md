@@ -1233,7 +1233,7 @@ synchronous writes and both slots of `state`, two writes and two flushes.
 | A crash | leaves |
 |---|---|
 | before or during step 1 | the old marker; the batch absent, torn, or (if the write landed whole) whole after the marker, kept by the next open |
-| during step 2 | the same, for the part in the current segment; the spare unlisted, removed by the next open |
+| during step 2 | the same, for the part in the current segment; the spare unlisted, removed by the next open: the entries of one flush that reached the spare are lost while those before them in the current segment are kept, so a flush is not whole or nothing across a segment's end, and what must be (a file replaced under its name) is one entry (5.2) |
 | during step 3 | the old copy of `state` or the new one: the batch is durable on the device either way, and the next open moves the marker over it if the copy is the old one (a part in the spare is lost with the old copy, 3.6) |
 | after step 3 | the batch durable |
 
@@ -2267,7 +2267,21 @@ comparison) and a name (`len2`, 1 to 1,024 bytes).
 id (8, not 0); 2 **new file**, nothing more (it opens a group that makes
 a new file, server-storage.md 6.9, whose id, the file's and the group's,
 is the entry's own index); 3 **publish**, the group's id (8, not 0), then
-a name, flags and page 0 as in a `file` entry's *added*.
+a name, flags and page 0 as in a `file` entry's *added*, but that a
+publication's flags may also hold bit 1, **replaces**
+(`entry::REPLACES`), which is never a file's: the file the name names is
+removed in the same application, and the name given to the group's file
+(5.6). A replacement is so one entry, whole or not at all wherever the
+log's boundaries fall (3.8); an `.fmp12` imported in place of the store's
+copy is published this way (server-storage.md 11, "The import"). The
+payload version stays 1: a build before the bit refuses the entry, as of
+flags it does not know, rather than reading it otherwise, so a store
+whose log holds a replacement after the newest checkpoint does not open
+in such a build (its replay is refused at that entry, and nothing is
+changed); once a checkpoint covers the entry, such a build opens it, but
+falls back to the older kept checkpoint only where none of the log after
+it holds one. A `file` entry *removed* followed by a publication, as
+earlier builds wrote a replacement, still applies as before.
 
 Nothing may follow the last field. Decoding checks every length against
 its bound and against the bytes left before it takes anything, never
@@ -2545,7 +2559,12 @@ Then, by kind:
   a new file (*group kind*), and the name free (*name taken*); the file's
   catalog rows are written as a `file` entry's *added* writes them, the
   group's rows deleted, and its tree, as its parts left it, renamed
-  `file:<id>`: the work does not depend on the group's size.
+  `file:<id>`: the work does not depend on the group's size. With the
+  *replaces* flag, the name must name a file instead (*nothing to
+  replace*), one in which no open group declared a path (*file in
+  group*): that file is removed as a `file` entry's *removed* removes it,
+  but for its name row, which the new file's takes, in the same unit;
+  the catalog keeps the flags without the bit.
 - **empty** discards every open group, as a discard each: a new leader's
   first entry, and a restart's (6.2). **mark** changes nothing else.
 
@@ -2564,7 +2583,8 @@ group's; a part or close for a file its group declared no path in; a
 part's edit outside its group's paths; an edit that meets a path another
 open group declared; the removal of a file an open group declared a path
 in; an entry for the other kind of group; a staged group past 64 MiB; a
-publication under a name taken; any other entry for a file a group is
+publication under a name taken, or one that replaces under a name no
+file has; any other entry for a file a group is
 making; a state or a `members` entry of a tree
 format version this build does not know, or a lower version; a file
 field that does not fit; a file that does not exist; a name taken; an

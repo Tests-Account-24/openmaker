@@ -10,6 +10,8 @@ use om_store::tree::Node;
 use super::*;
 use crate::scripts::fixture;
 
+mod boundaries;
+
 const NAME: &str = "Tasks.fmp12";
 
 /// A store small in memory: a page budget of a few pages, so that an
