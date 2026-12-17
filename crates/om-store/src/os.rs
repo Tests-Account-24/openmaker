@@ -30,8 +30,10 @@
 //!   hard links, which are not detected.
 //! - **The lock** is `File::try_lock` (`flock` on Unix, `LockFileEx` on
 //!   Windows) on the file [`sys::LOCK_NAME`] in the store folder, created
-//!   when missing and never removed: no operation takes that name. The
-//!   system releases it when the process ends.
+//!   when missing and never removed: no operation takes that name. It is
+//!   unlocked when let go, before its file is closed, so that a copy of
+//!   the descriptor a spawned child holds until its exec does not keep it
+//!   (`Locked`); the system releases it when the process ends.
 //! - **The store folder** ([`Fs::create_root`]): made if missing, in a
 //!   folder above that must exist, which is flushed on every call (the
 //!   folder that really holds the entry, after following links).
@@ -173,6 +175,52 @@ impl OsFs {
         &self.root
     }
 
+    /// The lock file, opened (created when missing) and locked: refused
+    /// as [`ErrorKind::Locked`] while another open of it holds the lock.
+    fn lock_file(&self) -> Result<Locked> {
+        let full = self.root.join(LOCK_FILE);
+        if fs::symlink_metadata(&full).is_ok_and(|m| m.file_type().is_symlink()) {
+            return Err(Error::new(ErrorKind::Link, Op::Lock, LOCK_FILE));
+        }
+        let mut open = fs::OpenOptions::new();
+        open.read(true).write(true).create(true).truncate(false);
+        no_follow(&mut open, false);
+        let file = open
+            .open(&full)
+            .map_err(|e| Error::from_io(e, ErrorKind::Other, Op::Lock, LOCK_FILE))?;
+        check_opened(&file, &full).map_err(|kind| Error::new(kind, Op::Lock, LOCK_FILE))?;
+        match file.try_lock() {
+            Ok(()) => Ok(Locked(file)),
+            Err(fs::TryLockError::WouldBlock) => {
+                Err(Error::new(ErrorKind::Locked, Op::Lock, LOCK_FILE))
+            }
+            Err(fs::TryLockError::Error(e)) => {
+                Err(Error::from_io(e, ErrorKind::Other, Op::Lock, LOCK_FILE))
+            }
+        }
+    }
+}
+
+/// The lock file of a store folder, locked: unlocked when dropped, before
+/// it is closed. On Unix the lock (`flock`) belongs to the open file
+/// description, which every copy of the descriptor shares, and a child
+/// process another thread spawns holds a copy of every descriptor from its
+/// fork until its exec closes those opened close-on-exec, as this one is.
+/// Closed without an unlock, the lock would stay held while such a child
+/// lives, and the same process taking it again, as a store's open does
+/// after it let it go, would be refused as if another process held it
+/// (review of #1872, P2-4: seen in a test spawning servers beside tests
+/// opening store folders).
+struct Locked(fs::File);
+
+impl Drop for Locked {
+    fn drop(&mut self) {
+        // One that fails leaves the lock to the close, as without it.
+        let _ = self.0.unlock();
+    }
+}
+
+impl OsFs {
     /// The full path of `path`, after checking that no name along it that
     /// exists is a symbolic link.
     fn path(&self, path: &str, op: Op) -> Result<PathBuf> {
@@ -284,30 +332,9 @@ impl Fs for OsFs {
     }
 
     fn lock(&self) -> Result<FolderLock> {
-        let full = self.root.join(LOCK_FILE);
-        if fs::symlink_metadata(&full).is_ok_and(|m| m.file_type().is_symlink()) {
-            return Err(Error::new(ErrorKind::Link, Op::Lock, LOCK_FILE));
-        }
-        let mut open = fs::OpenOptions::new();
-        open.read(true).write(true).create(true).truncate(false);
-        no_follow(&mut open, false);
-        let file = open
-            .open(&full)
-            .map_err(|e| Error::from_io(e, ErrorKind::Other, Op::Lock, LOCK_FILE))?;
-        check_opened(&file, &full).map_err(|kind| Error::new(kind, Op::Lock, LOCK_FILE))?;
-        match file.try_lock() {
-            Ok(()) => {
-                let (lock, record) = FolderLock::new(file);
-                *self.issued.lock().unwrap_or_else(|e| e.into_inner()) = Some(record);
-                Ok(lock)
-            }
-            Err(fs::TryLockError::WouldBlock) => {
-                Err(Error::new(ErrorKind::Locked, Op::Lock, LOCK_FILE))
-            }
-            Err(fs::TryLockError::Error(e)) => {
-                Err(Error::from_io(e, ErrorKind::Other, Op::Lock, LOCK_FILE))
-            }
-        }
+        let (lock, record) = FolderLock::new(self.lock_file()?);
+        *self.issued.lock().unwrap_or_else(|e| e.into_inner()) = Some(record);
+        Ok(lock)
     }
 
     fn owns(&self, lock: &FolderLock) -> bool {
@@ -720,6 +747,25 @@ mod tests {
         drop(lock);
         let live = fs.lock().unwrap();
         assert!(fs.owns(&live));
+    }
+
+    /// A lock let go is free at once, while a copy of its descriptor lives
+    /// on, as one does in a child process another thread spawns, from its
+    /// fork until its exec (review of #1872, P2-4: a store's open, which
+    /// lets the lock go and takes it again, was refused "another process
+    /// holds the store folder's lock" beside a test spawning servers).
+    #[test]
+    fn a_lock_let_go_is_free_while_a_copy_of_its_descriptor_lives() {
+        let folder = TempFolder::new("lock-copy");
+        let fs = folder.fs();
+        let locked = fs.lock_file().unwrap();
+        // What a fork copies: the descriptor, sharing its description.
+        let copy = locked.0.try_clone().unwrap();
+        assert_eq!(kind(fs.lock()), Some(ErrorKind::Locked));
+        drop(locked);
+        let again = fs.lock();
+        assert!(again.is_ok(), "{:?}", again.err());
+        drop(copy);
     }
 
     /// `create_root` makes only the store folder, and fails, saying what to

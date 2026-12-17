@@ -1853,6 +1853,7 @@ impl Run {
                 }
                 Err(
                     OpenError::Disk(_)
+                    | OpenError::Lock(_)
                     | OpenError::Start(_)
                     | OpenError::NoSpace(_)
                     | OpenError::State(StateError::Disk(_))
@@ -2600,6 +2601,16 @@ fn the_store_survives_a_crash_at_every_step() {
                 .drop_restore_point("kept")
                 .map_err(|e| e.to_string())?;
         }
+        // The checkpoint that lets the dropped point go is of an entry of
+        // its own: a single server takes no second checkpoint of the
+        // newest one's entry (review of #1872, round 5, finding 2).
+        let payload = put(&[3, 0], &[3; 300]);
+        let built = Built::new(&model.applied, store.term(), file, &payload);
+        store.append(file, &payload).map_err(|e| e.to_string())?;
+        model.apply(&built.entry()).unwrap();
+        record.push(built);
+        store.flush().map_err(|e| e.to_string())?;
+        *acked = record.len();
         store.checkpoint(None).map_err(|e| e.to_string())?;
         Ok(())
     }
@@ -5635,6 +5646,70 @@ fn give_ups_crashed_at_every_step(every_fate: bool) {
             "{name}: nothing went missing at any step"
         );
     }
+}
+
+/// An entry that writes far more pages than its first reservation is
+/// applied once: its unit sets more aside as it runs short and goes on
+/// ([#1614](https://github.com/OpenMaker-Dev/openmaker/issues/1614)), and
+/// the replay of it after a restart gives the same tree.
+#[test]
+fn a_large_entry_is_applied_once() {
+    let sim = Sim::new(71);
+    let (mut store, _) = made(&sim);
+    let file = add_file(&mut store, "f");
+    // Forty leaves of four values of 3,900 bytes, each filled by an entry
+    // of its own; then one small entry that changes a key in each, writing
+    // every leaf again, past the first reservation's 8 pages.
+    let key = |leaf: u32, n: u32| vec![leaf.to_be_bytes().to_vec(), n.to_be_bytes().to_vec()];
+    for leaf in 0..40 {
+        let edits = (0..4)
+            .map(|n| Edit::leaf(key(leaf, n), vec![0x5a; 3_900]))
+            .collect();
+        store
+            .append(
+                file,
+                &Payload::Change(Change {
+                    edits,
+                    ..Change::default()
+                }),
+            )
+            .unwrap();
+        store.flush().unwrap();
+        store.checkpoint(None).unwrap();
+    }
+    let edits = (0..40)
+        .map(|leaf| Edit::leaf(key(leaf, 0), vec![1]))
+        .collect();
+    let appended = store
+        .append(
+            file,
+            &Payload::Change(Change {
+                edits,
+                ..Change::default()
+            }),
+        )
+        .unwrap();
+    store.flush().unwrap();
+    assert!(appended.extended > 0, "{appended:?}");
+    assert_eq!(appended.applications, 1, "{appended:?}");
+    let hash = store
+        .view()
+        .unwrap()
+        .file_tree(file)
+        .unwrap()
+        .unwrap()
+        .hash();
+    drop(store);
+    let (store, opened) = reopened(&sim).unwrap();
+    assert_eq!(opened.replayed, 1, "{opened:?}");
+    let again = store
+        .view()
+        .unwrap()
+        .file_tree(file)
+        .unwrap()
+        .unwrap()
+        .hash();
+    assert_eq!(again, hash);
 }
 
 /// A member's required end (server-storage.md 7.5): recorded only in

@@ -160,6 +160,7 @@ impl Server {
                     crate::engine::StoreFolder::open_dir(dir, database_folders, *cache_bytes)
                         .map_err(StartError::Store)?;
                 info!("the store engine hosts the files, from {}", dir.display());
+                folder.report(&events);
                 Engine::Store(crate::engine::StoreEngine::new(Arc::new(folder)))
             }
         };
@@ -596,6 +597,29 @@ impl Server {
         for file in self.shared.hosting.files() {
             self.shared.engine.prepare_store_copy(&file);
         }
+        self
+    }
+
+    /// Restart the store copy of every file this server reads twice
+    /// through the test view of [`Self::checking_reads`] to replay its log,
+    /// not one copy of one test in eight (`engine::copies`): for a test that
+    /// counts those comparisons. Only in debug builds.
+    #[cfg(debug_assertions)]
+    #[doc(hidden)]
+    pub fn replaying_store_copies(self) -> Self {
+        self.shared.engine.replay_store_copies();
+        self
+    }
+
+    /// Keep every store copy of [`Self::checking_reads`] as its import left
+    /// it, never stopped and opened again before a read (`engine::copies`):
+    /// for a test that caps its process's allocations, which a restart
+    /// inside a client's request would pass, its simulated disk's files
+    /// growing with the copy's store. Only in debug builds.
+    #[cfg(debug_assertions)]
+    #[doc(hidden)]
+    pub fn keeping_store_copies(self) -> Self {
+        self.shared.engine.keep_store_copies();
         self
     }
 
@@ -1137,11 +1161,22 @@ impl ServerHandle {
         self.schedules.backups().wait_idle(left) && scripts
     }
 
+    /// The entries the store engine's open replayed at the start: `None`
+    /// on the file engine. A clean stop leaves none for the next start
+    /// ([`ServerHandle::close_event_log`]).
+    pub fn store_replayed(&self) -> Option<u64> {
+        match &*self.shared.engine {
+            crate::engine::Engine::Store(engine) => Some(engine.folder().replayed()),
+            crate::engine::Engine::File(_) => None,
+        }
+    }
+
     /// End the event log of a server that has stopped
     /// ([`ServerHandle::shutdown`]) and whose connections have ended
     /// ([`ServerHandle::close_connections`]): wait up to `timeout` for the
     /// schedules' runs to record how they ended, record each hosted file
-    /// closed and the server stopped, and write what is queued, waiting up
+    /// closed, take the store engine's checkpoint (`StoreFolder::close`),
+    /// record the server stopped, and write what is queued, waiting up
     /// to `timeout` again. Later events are not written. Returns whether
     /// the log was written to its end in time.
     pub fn close_event_log(&self, timeout: Duration) -> bool {
@@ -1150,6 +1185,7 @@ impl ServerHandle {
         for file in self.shared.hosting.files() {
             events.record(Event::file_closed(&file.name));
         }
+        self.shared.engine.close();
         events.record(Event::server_stopped());
         events.close(timeout)
     }

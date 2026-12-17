@@ -56,7 +56,8 @@
 //! file holds what it held at this schedule's last complete backup made in
 //! this process ([`Contents`]: on the file engine the same load of the
 //! file and no save since, `Store::saves`; on the store engine the same
-//! imported `.fmp12`), its entry is a hard link to that backup's copy,
+//! file of the store, by its id, and the same entry last changing its
+//! tree), its entry is a hard link to that backup's copy,
 //! while that copy is still the file the run made. A file closed and
 //! opened again keeps its id, and is linked only when what it holds is
 //! the same. After a restart, the first run of each schedule copies every
@@ -326,12 +327,13 @@ struct Made {
 /// only when the file holds the same: on the file engine, the load of the
 /// file (`Derived::instance`, new each time it is opened, so a file
 /// replaced while closed is another) and the saves since
-/// ([`crate::store::Store::saves`]); on the store engine, which never
-/// writes the file, the length and SHA-256 of the `.fmp12` it imported.
+/// ([`crate::store::Store::saves`]); on the store engine, the file of its
+/// store (its id: a file imported again is a new file) and the entry that
+/// last changed its tree (its root's stamp).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Contents {
     Saved { load: u64, saves: u64 },
-    Imported { len: u64, sha256: [u8; 32] },
+    Stored { file: u64, changed: u64 },
 }
 
 impl Made {
@@ -1731,8 +1733,8 @@ fn write_backup(
                 saves: source.saves,
             },
             None => {
-                let (len, sha256) = hosted.store_file().source();
-                Contents::Imported { len, sha256 }
+                let (file, changed) = hosted.store_file().copy();
+                Contents::Stored { file, changed }
             }
         };
         let shown = shown_name(hosted);

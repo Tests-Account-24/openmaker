@@ -25,8 +25,9 @@
 //!
 //! The store engine's view is checked the same way ([`StoreCopy`]): at a
 //! file's first read the switch takes a copy of the file engine's tree,
-//! written as an `.fmp12` and imported into a store in memory, as the
-//! store engine imports a file it hosts (`paged::import`), with its derived
+//! written as an `.fmp12` and held by a store folder on `om_store::sim`'s
+//! disk, as the store engine holds a file it hosts (`StoreFolder::hold`,
+//! which imports it), with its derived
 //! state computed from that view as the store engine computes it
 //! (`store::derived_of`). The copy is made when the file is hosted
 //! ([`Switch::prepare`]: when the server is switched, and when a file is
@@ -52,13 +53,15 @@
 use std::borrow::Cow;
 use std::collections::HashMap;
 use std::ops::Bound;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, PoisonError, RwLock};
 
 use log::warn;
 use om_hbam::OwnedNode;
 
-use super::paged::{Batch, PagedView};
+use super::paged::Batch;
 use super::reading::{Read, Reading};
+use super::store::StoreFolder;
 use super::view::{owned_path, Child, Direction, Head, ReadError, Step, Version, View, NO_LIMIT};
 use crate::derived::{self, Derived};
 
@@ -367,6 +370,19 @@ impl super::FileEngine {
         self.copies().map(|switch| switch.compared())
     }
 
+    /// Restart every store copy to replay its log before its second read
+    /// compared (`Server::replaying_store_copies`), not one copy of one test
+    /// in [`REPLAY_ONE_IN`].
+    pub(crate) fn replay_store_copies(&self) {
+        self.switch().replay_always.store(true, Ordering::Relaxed);
+    }
+
+    /// Keep every store copy as its import left it, never stopped and
+    /// opened again (`Server::keeping_store_copies`).
+    pub(crate) fn keep_store_copies(&self) {
+        self.switch().kept.store(true, Ordering::Relaxed);
+    }
+
     /// Fail every read of `path` (and below it) in the file named `file`,
     /// answering reads through the test view alone
     /// (`ServerHandle::failing_reads`).
@@ -403,6 +419,37 @@ pub(crate) struct Switch {
     test: Option<String>,
     /// The reads compared on a store copy, and those that were not, by why.
     counts: Mutex<Compared>,
+    /// Whether the test that switched the server is one of those whose
+    /// first store copy read twice replays its log ([`REPLAY_ONE_IN`]).
+    replays: bool,
+    /// Every copy's store replays its log at a restart
+    /// (`Server::replaying_store_copies`).
+    replay_always: AtomicBool,
+    /// Every copy's store is kept as its import left it, never restarted
+    /// (`Server::keeping_store_copies`).
+    kept: AtomicBool,
+}
+
+/// One test in this many, by its name, has the first store copy its
+/// servers read twice restarted to replay its log ([`Held::next`]): such
+/// a restart costs about the import again.
+const REPLAY_ONE_IN: u64 = 8;
+
+/// The tests of this process whose store copies made their restart that
+/// replays ([`REPLAY_ONE_IN`]): one each, however many servers or engines
+/// a test makes.
+static REPLAYED: Mutex<std::collections::BTreeSet<String>> =
+    Mutex::new(std::collections::BTreeSet::new());
+
+/// Whether the test named `test` has a store copy replay
+/// ([`REPLAY_ONE_IN`]): by an FNV-1a hash of its name, so that the same
+/// tests do at every run.
+fn replays(test: Option<&str>) -> bool {
+    let Some(test) = test else { return false };
+    let hash = test.bytes().fold(0xcbf2_9ce4_8422_2325_u64, |hash, byte| {
+        (hash ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3)
+    });
+    hash % REPLAY_ONE_IN == 0
 }
 
 /// How many reads a switched server answered a third time through a store
@@ -420,16 +467,26 @@ pub struct Compared {
     pub failing: u64,
     /// A read that may run only once (`Reading::serve_once`).
     pub single_run: u64,
+    /// Of those compared, read after the copy's store was stopped and
+    /// opened again, its open replaying entries of its log ([`StoreCopy`]).
+    pub replayed: u64,
+    /// Of those compared, read after a clean stop's compaction and the
+    /// store opened again, replaying nothing.
+    pub checkpointed: u64,
 }
 
 impl Default for Switch {
     fn default() -> Self {
+        let test = std::thread::current().name().map(str::to_owned);
         Switch {
             failing: Default::default(),
             derived: Default::default(),
             stores: Default::default(),
             prepared: Default::default(),
-            test: std::thread::current().name().map(str::to_owned),
+            replays: replays(test.as_deref()),
+            replay_always: AtomicBool::new(false),
+            kept: AtomicBool::new(false),
+            test,
             counts: Default::default(),
         }
     }
@@ -439,15 +496,148 @@ impl Default for Switch {
 /// imported.
 type Copied = Option<Arc<StoreCopy>>;
 
-/// A file's tree at one version, imported into a store in memory as the
-/// store engine imports a file it hosts, and the state derived from that
-/// view as the store engine derives it.
+/// A file's tree at one version, imported into a store of `om-store`'s on
+/// a simulated disk as the store engine imports a file it hosts (a group
+/// of its log's entries, `StoreFolder::hold`), read through the store's
+/// view, and the state derived from that view as the store engine derives
+/// it. Its compared reads stop the store and open it again in the middle of
+/// a test, after a clean stop's checkpoint and, for one copy of one test in
+/// [`REPLAY_ONE_IN`], first without one, its open replaying its log
+/// ([`Held::next`]).
 pub(crate) struct StoreCopy {
-    store: om_store::page::MemStore,
-    root: om_store::page::Root,
+    held: RwLock<Held>,
     derived: Derived,
     /// The file engine's version the copy holds.
     version: Version,
+}
+
+/// The store a copy is held in, and its file there.
+struct Held {
+    sim: om_store::sim::Sim,
+    /// The store and the file it holds: `None` only while the store is
+    /// stopped and opened again ([`Held::next`]).
+    open: Option<(StoreFolder, super::store::Held)>,
+    /// The `.fmp12` the copy was imported from, held again by each open.
+    bytes: Vec<u8>,
+    /// Whether its store was restarted to replay its log ([`Held::next`]).
+    replays: bool,
+    /// The reads compared so far.
+    reads: u64,
+}
+
+/// The name a copy's file has in its store.
+const COPY: &str = "copy";
+
+impl Held {
+    /// The store of a copy: small, its pages and its log in memory.
+    fn config() -> om_store::store::Config {
+        om_store::store::Config {
+            log: om_store::log::Config {
+                segment_size: 1 << 20,
+                max_payload: 512 << 10,
+            },
+            pages: om_store::pagefile::Config {
+                cache_bytes: 1 << 20,
+                dirty_budget: 1024,
+                reserve: 64,
+                growth: 64,
+            },
+        }
+    }
+
+    /// `bytes` imported into a store of its own, through its log.
+    fn of(bytes: Vec<u8>) -> Option<Held> {
+        let sim = om_store::sim::Sim::new(bytes.len() as u64);
+        let folder = Self::open(&sim)?;
+        let file = folder.hold(COPY, std::io::Cursor::new(&bytes)).ok()?;
+        Some(Held {
+            sim,
+            open: Some((folder, file)),
+            bytes,
+            replays: false,
+            reads: 0,
+        })
+    }
+
+    fn open(sim: &om_store::sim::Sim) -> Option<StoreFolder> {
+        Self::opened(StoreFolder::open_with(
+            Arc::new(sim.fs()),
+            &sim.random(),
+            Self::config(),
+        ))
+    }
+
+    fn opened(folder: Result<StoreFolder, super::store::StoreError>) -> Option<StoreFolder> {
+        folder
+            .map(|folder| {
+                folder.with_batch(Batch {
+                    nodes: 4096,
+                    bytes: 256 << 10,
+                })
+            })
+            .ok()
+    }
+
+    /// The file the store holds.
+    fn file(&self) -> &super::store::Held {
+        &self.open.as_ref().expect("a copy's store is open").1
+    }
+
+    /// Before a copy's second read compared, its store stopped after the
+    /// compaction a clean stop takes and opened again, which must replay
+    /// nothing (review of #1872, P2-2: with the clean stop's checkpoint left
+    /// out, it replays the import's entries); every later read is answered
+    /// by the store as that stop and open left it. For the first copy read
+    /// twice in one test in [`REPLAY_ONE_IN`], or every copy on a server
+    /// that asks for it (`replay`, asked then), the store is first stopped
+    /// without a checkpoint before that read, so that its open replays what
+    /// its log holds after its last checkpoint (the import's entries: an
+    /// open that discarded no group takes none), and stopped cleanly before
+    /// the third. A restart that replays costs about the import again, one
+    /// after a clean stop a little; before two reads of every four of every
+    /// copy, they took half again the processor time of `om-server`'s debug
+    /// suite (round 3, P2-2). A restart that replays nothing is counted as
+    /// neither. The file is then held again by its name, and must be the
+    /// same file, not imported again. Returns what it did, for the counts.
+    fn next(&mut self, replay: impl FnOnce() -> bool) -> Option<&'static str> {
+        self.reads += 1;
+        let what = match (self.reads, self.replays) {
+            (2, _) if replay() => {
+                self.replays = true;
+                "replayed"
+            }
+            (2, _) | (3, true) => "checkpointed",
+            _ => return None,
+        };
+        let (folder, file) = self.open.take().expect("a copy's store is open");
+        if what == "checkpointed" {
+            folder.close();
+        }
+        let id = file.id;
+        drop((file, folder));
+        self.sim.restart();
+        let folder = Self::open(&self.sim).expect("a copy's store opens again");
+        let replayed = folder.replayed();
+        if what == "checkpointed" {
+            assert_eq!(
+                replayed, 0,
+                "a copy's store, opened after a clean stop, replayed entries"
+            );
+        }
+        let what = match what {
+            "replayed" if replayed == 0 => "reopened",
+            what => what,
+        };
+        let file = folder
+            .hold(COPY, std::io::Cursor::new(&self.bytes))
+            .expect("a copy's store holds its file again");
+        assert!(
+            !file.imported && file.id == id,
+            "a copy's store, opened again, imported its file anew"
+        );
+        self.open = Some((folder, file));
+        Some(what)
+    }
 }
 
 /// A store copy made when its file was hosted ([`Switch::prepare`]), and
@@ -472,25 +662,18 @@ impl StoreCopy {
         let current = reading.derived();
         let root = view.subtree(&[], NO_LIMIT).ok()??.into_owned();
         let bytes = om_hbam::writer::rebuild(&root, current.page_zero()).ok()?;
-        let mut store = om_store::page::MemStore::new(om_store::page::Numbering::Sequential);
-        let name = om_store::page::TreeName::new(b"copy".to_vec())?;
-        let imported = super::paged::import(
-            std::io::Cursor::new(bytes),
-            &mut store,
-            &name,
-            1,
-            Batch::default(),
-        )
-        .ok()?;
-        let paged = PagedView::open(&store, imported.root).ok()?;
+        let held = Held::of(bytes)?;
+        let paged = super::store::view_of(&held.file().view, held.file().id).ok()?;
+        // Page 0 as the file engine holds it: the copy's own is the one its
+        // rebuilt `.fmp12` was written with, the change number advanced.
         let mut derived =
             super::store::derived_of(&paged, current.name(), current.page_zero()).ok()?;
+        drop(paged);
         if current.desktop() {
             derived.serve_desktop();
         }
         Some(StoreCopy {
-            store,
-            root: imported.root,
+            held: RwLock::new(held),
             derived,
             version: view.version(),
         })
@@ -575,13 +758,31 @@ impl Switch {
             reading.file().name
         );
         if let Some(copy) = self.store_copy(reading) {
-            let paged = PagedView::open(&copy.store, copy.root)
-                .expect("a copy in memory opens as it opened when it was made");
+            let restarted = match self.kept.load(Ordering::Relaxed) {
+                true => None,
+                false => copy
+                    .held
+                    .write()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .next(|| self.replay_now()),
+            };
+            if let Some(what) = restarted {
+                match what {
+                    "replayed" => self.count(|c| &mut c.replayed, what),
+                    "checkpointed" => self.count(|c| &mut c.checkpointed, what),
+                    _ => {}
+                }
+            }
+            let held = copy.held.read().unwrap_or_else(PoisonError::into_inner);
+            let paged = super::store::view_of(&held.file().view, held.file().id)
+                .expect("a copy's store opens its file as it opened when it was made");
             let stored = read(Read {
                 view: &paged,
                 derived: &copy.derived,
                 ..file_read
             });
+            drop(paged);
+            drop(held);
             assert_eq!(
                 stored,
                 expected,
@@ -591,6 +792,22 @@ impl Switch {
             self.count(|c| &mut c.compared, "compared");
         }
         answer
+    }
+
+    /// Whether the copy read twice now restarts to replay its log: every
+    /// copy on a server that asked for it, and otherwise the first of a
+    /// test chosen by [`replays`], once in the process.
+    fn replay_now(&self) -> bool {
+        if self.replay_always.load(Ordering::Relaxed) {
+            return true;
+        }
+        let Some(test) = self.test.as_ref().filter(|_| self.replays) else {
+            return false;
+        };
+        REPLAYED
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(test.clone())
     }
 
     /// The reads compared on a store copy so far, and those that were not.

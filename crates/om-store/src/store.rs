@@ -17,9 +17,9 @@
 //! 1. asks the log whether it would take the entry ([`Log::ready_for`]),
 //!    so that nothing the log refuses comes after the next step;
 //! 2. reserves pages for it and applies it to the working state in its one
-//!    unit of work ([`apply::apply`]): a reservation that runs short is
-//!    extended and the unit begun again; a full disk refuses the entry
-//!    with nothing changed and nothing appended;
+//!    unit of work ([`apply::apply`]): a unit that runs short sets more
+//!    pages aside and goes on, so that the entry is applied once; a full
+//!    disk refuses the entry with nothing changed and nothing appended;
 //! 3. pins the version the committed unit made, the newest then
 //!    ([`PageFile::pin_newest`]);
 //! 4. appends it to the log.
@@ -149,8 +149,12 @@ struct Unpublished {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Appended {
     pub position: Position,
-    /// How many times its reservation was extended.
+    /// How many times its reservation was extended: in place, as its unit
+    /// ran short, or after a unit the page file refused more pages failed.
     pub extended: u32,
+    /// How many times it was applied: once, unless the page file refused a
+    /// unit more pages and a larger reservation then made room.
+    pub applications: u32,
     /// The pages its unit of work wrote, with the fixed room its trees
     /// take in the tables ([`pagefile::Reservation::taken`]).
     pub pages: u64,
@@ -315,6 +319,15 @@ pub enum OpenError {
     Unreadable(String),
     /// No space to apply an entry the log holds (section 6.11).
     NoSpace(SpaceError),
+    /// Another process holds the store folder's lock (`sys::Fs::lock`,
+    /// [`ErrorKind::Locked`]): one store folder is opened by one process at
+    /// a time. Nothing was read or written.
+    Locked,
+    /// The store folder's lock could not be taken for another reason (its
+    /// lock file could not be made or opened, or the system refused the
+    /// lock: an owner or a mode, a disk): the system's error. Nothing was
+    /// read or written.
+    Lock(sys::Error),
     /// The disk failed, or the process stopped, during the open.
     Disk(String),
     /// This start's own `session` entry could not be written.
@@ -382,6 +395,13 @@ impl OpenError {
                 "restore the store from a backup: the server does not know what it confirmed"
             }
             OpenError::Exists => "open the store",
+            OpenError::Locked => {
+                "stop the process that holds the store folder, or open another store folder"
+            }
+            OpenError::Lock(_) => {
+                "check the owner and mode of the lock file and of the folder, then open the store \
+                 again"
+            }
             OpenError::State(StateError::Disk(_)) | OpenError::Disk(_) => "open the store again",
             OpenError::State(_) => {
                 "restore the store from a backup: the server does not know what it confirmed"
@@ -464,6 +484,8 @@ impl fmt::Display for OpenError {
                 "the folder holds a store ({found}) whose `state` is gone"
             ),
             OpenError::Exists => f.write_str("the folder holds a store already"),
+            OpenError::Locked => f.write_str("another process holds the store folder's lock"),
+            OpenError::Lock(e) => write!(f, "{e}"),
             OpenError::State(e) => write!(f, "{e}"),
             OpenError::Pages(e) => write!(f, "{e}"),
             OpenError::LogDamaged(d) => write!(f, "{}", LogError::Damaged(*d)),
@@ -532,7 +554,9 @@ pub struct StartFailed {
 
 impl StartFailed {
     /// Whether the disk had no room for the entry, after a checkpoint of
-    /// the recovered version let go of what it could.
+    /// the recovered version let go of what it could, or with none taken
+    /// when the newest kept checkpoint is of that version already
+    /// ([`Store::checkpoint`]).
     pub fn disk_full(&self) -> bool {
         matches!(
             self.error,
@@ -724,6 +748,18 @@ impl View {
     /// (`crate::draft`), which reads through it and writes nothing there.
     pub(crate) fn page_file(&self) -> &Arc<PageFile> {
         &self.pages
+    }
+
+    /// Page `number` of the page file, checked against `hash`, the hash
+    /// the page's parent holds: what a draft another crate keeps over one
+    /// of the view's trees reads beneath its own pages. A checked read like
+    /// every other of the view's; it hands out nothing that writes.
+    pub fn read_page(
+        &self,
+        number: crate::page::PageNo,
+        hash: &Hash,
+    ) -> Result<Arc<crate::page::Page>, crate::page::Fault> {
+        crate::page::PageStore::read(&*self.pages, number, hash)
     }
 
     /// The store's own tree as the view holds it (`None` before entry 1).
@@ -1025,6 +1061,16 @@ enum NotApplied {
     Apply(apply::Error),
 }
 
+/// An entry applied ([`apply_entry`]): what it did, how many times its
+/// reservation was extended, how many times it was applied, and the pages
+/// it took.
+struct Applying {
+    applied: Applied,
+    extended: u32,
+    applications: u32,
+    pages: u64,
+}
+
 /// Applies `entry` through a reservation of the page file, extended while
 /// the entry runs short (the unit that ran short changed nothing, and is
 /// begun again): the entry's unit is committed when this returns `Ok`.
@@ -1041,7 +1087,7 @@ fn apply_entry(
     pages: &PageFile,
     entry: &Entry<'_>,
     purpose: Purpose,
-) -> Result<(Applied, u32, u64), NotApplied> {
+) -> Result<Applying, NotApplied> {
     let space = apply::group_space(pages, entry).map_err(NotApplied::Apply)?;
     let purpose = match purpose {
         Purpose::Entry if space.ends => Purpose::Discard,
@@ -1067,11 +1113,23 @@ fn apply_entry(
         pages.unhold(space.hold);
         e
     };
+    // A unit that runs short sets more aside and goes on
+    // ([#1614](https://github.com/OpenMaker-Dev/openmaker/issues/1614)): the
+    // entry is applied once. Only a set-aside the page file refuses ends
+    // the unit as full, and the extension below then says why.
+    res.grow_in_place(FIRST_RESERVATION);
     let mut extended = 0u32;
     let mut size = FIRST_RESERVATION;
     loop {
         match apply::apply(&res, entry) {
-            Ok(applied) => return Ok((applied, extended, res.taken())),
+            Ok(applied) => {
+                return Ok(Applying {
+                    applied,
+                    extended: extended + res.grown(),
+                    applications: extended + 1,
+                    pages: res.taken(),
+                })
+            }
             Err(apply::Error::Tree(tree::Error::Store(StoreError::Full))) => {
                 res.extend(size)
                     .map_err(|e| not_applied(NotApplied::Space(e)))?;
@@ -1186,6 +1244,15 @@ fn check_config(config: &Config) -> Result<(), OpenError> {
     Ok(())
 }
 
+/// The store folder's lock not taken: [`OpenError::Locked`] when another
+/// process holds it, the system's error otherwise ([`OpenError::Lock`]).
+fn lock_error(e: sys::Error) -> OpenError {
+    match e.kind() {
+        ErrorKind::Locked => OpenError::Locked,
+        _ => OpenError::Lock(e),
+    }
+}
+
 impl Store {
     /// Makes a new store in a folder that holds none, and opens it: `state`
     /// with a new server id drawn from `random`, the page file's first
@@ -1214,7 +1281,7 @@ impl Store {
     ) -> Result<(Store, Opened), OpenError> {
         check_config(&config)?;
         let disk = |e: sys::Error| OpenError::Disk(e.to_string());
-        let lock = fs.lock().map_err(disk)?;
+        let lock = fs.lock().map_err(lock_error)?;
         if exists(&*fs, crate::state::FILE)? {
             return Err(OpenError::Exists);
         }
@@ -1347,7 +1414,7 @@ impl Store {
     /// [`Store::incidents`]). It needs nothing but the journal: a store whose
     /// log or page file cannot be read says what it gave up.
     pub fn read_incidents(fs: &Arc<dyn Fs>) -> Result<incident::Reading, OpenError> {
-        let _lock = fs.lock().map_err(|e| OpenError::Disk(e.to_string()))?;
+        let _lock = fs.lock().map_err(lock_error)?;
         incident::look(&**fs).map_err(OpenError::Journal)
     }
 
@@ -1365,7 +1432,7 @@ impl Store {
         fs: &Arc<dyn Fs>,
         shown: &incident::Shown,
     ) -> Result<usize, OpenError> {
-        let _lock = fs.lock().map_err(|e| OpenError::Disk(e.to_string()))?;
+        let _lock = fs.lock().map_err(lock_error)?;
         incident::acknowledge_closed(&**fs, shown).map_err(OpenError::Journal)
     }
 
@@ -1385,10 +1452,9 @@ impl Store {
     ) -> Result<FirstSteps, OpenError> {
         check_config(&config)?;
         // 1. The lock and `state`.
-        let disk = |e: sys::Error| OpenError::Disk(e.to_string());
         let mut looks = 0;
         let state = loop {
-            let lock = fs.lock().map_err(disk)?;
+            let lock = fs.lock().map_err(lock_error)?;
             match State::open(&**fs, lock) {
                 Ok(state) => break state,
                 Err(StateError::Missing) => {
@@ -1396,7 +1462,7 @@ impl Store {
                     // store whose `state` is gone, looked at under the lock
                     // again. `State::open` let it go: another process may
                     // have made `state` meanwhile, and it is opened then.
-                    let _lock = fs.lock().map_err(disk)?;
+                    let _lock = fs.lock().map_err(lock_error)?;
                     looks += 1;
                     if exists(&**fs, crate::state::FILE)? && looks < 3 {
                         continue;
@@ -2281,7 +2347,13 @@ impl Store {
     /// checkpoint are past their budget, or because the disk has no room,
     /// it flushes what the open appended before it, checkpoints that
     /// version, which is durable then, and appends the entry again, once.
-    /// Returns where the entry went and the checkpoints taken.
+    /// When the newest kept checkpoint is of that version already (an
+    /// open that replayed and appended nothing yet), no checkpoint is
+    /// taken ([`Store::checkpoint`]), and the entry fails for the room it
+    /// lacked: one would free room only by replacing the older kept
+    /// checkpoint, the fallback, with a copy of the newest (review of
+    /// #1872, round 5, finding 2). Returns where the entry went and the
+    /// checkpoints taken.
     fn append_own(
         &mut self,
         payload: &Payload,
@@ -2292,20 +2364,26 @@ impl Store {
             match self.append_as(0, payload, purpose, true) {
                 Ok(appended) => return Ok((appended.position, u64::from(checkpointed))),
                 Err(
-                    WriteError::CheckpointNeeded(_)
+                    error @ (WriteError::CheckpointNeeded(_)
                     | WriteError::Full(_)
-                    | WriteError::Log(LogError::NoSpace(_)),
+                    | WriteError::Log(LogError::NoSpace(_))),
                 ) if !checkpointed => {
                     checkpointed = true;
                     if !self.pending.is_empty() {
                         self.flush()?;
                     }
-                    if let Err(e) = self.checkpoint(None) {
-                        let why = format!("the checkpoint before the open's own entry: {e}");
-                        return Err(match e {
-                            CheckpointFailed::NoSpace(_) => WriteError::NoSpace(why),
-                            _ => WriteError::Failed(why),
-                        });
+                    match self.checkpoint(None) {
+                        Ok(_) => {}
+                        Err(CheckpointFailed::Refused(_)) if self.at_newest_checkpoint() => {
+                            return Err(error)
+                        }
+                        Err(e) => {
+                            let why = format!("the checkpoint before the open's own entry: {e}");
+                            return Err(match e {
+                                CheckpointFailed::NoSpace(_) => WriteError::NoSpace(why),
+                                _ => WriteError::Failed(why),
+                            });
+                        }
                     }
                 }
                 Err(error) => return Err(error),
@@ -2357,7 +2435,12 @@ impl Store {
             payload: &bytes,
             hash,
         };
-        let (applied, extended, pages) = match apply_entry(&self.pages, &entry, purpose) {
+        let Applying {
+            applied,
+            extended,
+            applications,
+            pages,
+        } = match apply_entry(&self.pages, &entry, purpose) {
             Ok(done) => done,
             Err(NotApplied::Space(e @ SpaceError::Full { .. })) => return Err(WriteError::Full(e)),
             Err(NotApplied::Space(e @ SpaceError::CheckpointNeeded { .. })) => {
@@ -2406,6 +2489,7 @@ impl Store {
         Ok(Appended {
             position,
             extended,
+            applications,
             pages,
         })
     }
@@ -2495,7 +2579,17 @@ impl Store {
     /// restore point `keep_as` when given, then retires the log up to what
     /// the oldest checkpoint or restore point kept still needs, and frees
     /// what the page file can. Refused while entries are applied past the
-    /// published one: flush first. A failed write stops the store.
+    /// published one: flush first. Refused, with nothing written, when the
+    /// newest checkpoint on disk is of the published entry already: it
+    /// would replace the older one, the fallback an open uses when the
+    /// newest's meta stream or a root page does not check (format section
+    /// 4.7), with a second copy of the newest, so that the two kept
+    /// checkpoints name the same pages and the older's log is retired;
+    /// what it would free is what that fallback needs (review of #1872,
+    /// round 5, finding 2). Every checkpoint of a single server after its
+    /// open passes here, whoever asks for it; the replay's own, during an
+    /// open, is of a replayed entry, past the one the open started from.
+    /// A failed write stops the store.
     pub fn checkpoint(&mut self, keep_as: Option<&str>) -> Result<Checkpoint, CheckpointFailed> {
         if self.member {
             return Err(CheckpointFailed::Refused(
@@ -2513,6 +2607,15 @@ impl Store {
         if !self.pending.is_empty() {
             return Err(CheckpointFailed::Refused(
                 "entries are applied past the published one: flush first".into(),
+            ));
+        }
+        // A member checkpoints again at one entry to retire its log while it
+        // is idle; its fallback is its cluster (section 7.5).
+        if !self.member && self.at_newest_checkpoint() {
+            return Err(CheckpointFailed::Refused(
+                "the newest checkpoint is of the published entry already: another would replace \
+                 the older one, the fallback"
+                    .into(),
             ));
         }
         let entry = self.published.position;
@@ -2553,6 +2656,14 @@ impl Store {
             examined: reclaimed.examined,
             freed: reclaimed.freed,
         })
+    }
+
+    /// Whether the newest checkpoint on disk is of the published entry.
+    fn at_newest_checkpoint(&self) -> bool {
+        self.pages
+            .kept_checkpoints()
+            .first()
+            .is_some_and(|newest| newest.entry.index == self.published.position.index)
     }
 
     /// The oldest entry the log must keep: the one after the oldest

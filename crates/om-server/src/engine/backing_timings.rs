@@ -55,7 +55,6 @@ use om_hbam::{serial, HbamFile, OwnedNode};
 use om_protocol::write::COMMIT_DELETED;
 use om_scripts::text_node;
 use om_store::draft::Bounds;
-use om_store::os::OsFs;
 
 use super::backing::store::{Beneath, State, StoreBacking};
 use super::backing::Backing;
@@ -182,7 +181,7 @@ impl Cost {
 
 /// The store the store backend reads beneath its draft.
 struct Base {
-    folder: Arc<StoreFolder>,
+    view: om_store::store::View,
     root: om_store::page::Root,
     version: u64,
     state: State,
@@ -191,7 +190,7 @@ struct Base {
 impl Base {
     fn backing(&self) -> StoreBacking {
         StoreBacking::over(
-            Arc::new(Beneath::folder(Arc::clone(&self.folder))),
+            Arc::new(Beneath::view(self.view.clone())),
             self.root,
             0,
             self.version,
@@ -343,24 +342,24 @@ fn backing_timings() {
         status_mb("VmRSS:")
     );
     let started = Instant::now();
-    std::fs::create_dir(&folder).unwrap();
-    let opened = StoreFolder::open(&OsFs::new(&folder), 256 << 20).unwrap();
+    let opened = StoreFolder::open_dir(std::path::Path::new(&folder), &[], 256 << 20).unwrap();
     let held = opened
         .hold("Tasks", std::fs::File::open(&path).unwrap())
         .unwrap();
-    let pages: u64 = std::fs::read_dir(&folder)
-        .unwrap()
-        .map(|entry| entry.unwrap().metadata().unwrap().len())
-        .sum();
+    let pages = folder_bytes(std::path::Path::new(&folder));
     println!(
         "imported into the store folder in {:.1} s: {:.0} MB on disk; resident {:.0} MB",
         started.elapsed().as_secs_f64(),
         pages as f64 / 1e6,
         status_mb("VmRSS:")
     );
+    let root = held
+        .view
+        .root(om_store::apply::TreeId::File(held.id))
+        .unwrap();
     let mut base = Base {
-        root: held.root,
-        folder: Arc::new(opened),
+        root,
+        view: held.view.clone(),
         version: store.version(),
         state: State {
             derived: store.derived().clone(),
@@ -369,7 +368,7 @@ fn backing_timings() {
             accounts_at: 0,
         },
     };
-    let _pin = held.pin;
+    let _held = (held, opened);
     let access = store
         .derived()
         .account(fixture::ACCOUNT)
@@ -541,4 +540,19 @@ fn op73(
         "op73, Length ( Name ) added: store {}",
         on_store_cost.line()
     );
+}
+
+/// The bytes of the files in folder `dir` and the folders in it.
+fn folder_bytes(dir: &std::path::Path) -> u64 {
+    std::fs::read_dir(dir)
+        .unwrap()
+        .map(|entry| {
+            let entry = entry.unwrap();
+            let metadata = entry.metadata().unwrap();
+            match metadata.is_dir() {
+                true => folder_bytes(&entry.path()),
+                false => metadata.len(),
+            }
+        })
+        .sum()
 }

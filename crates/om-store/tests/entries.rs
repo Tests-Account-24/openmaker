@@ -19,7 +19,7 @@ use om_store::apply::{
 use om_store::entry::{
     decode_edits, encode_edits, entry_hash, Change, Entry, Feature, FileEvent, Group, GroupEvent,
     GroupPath, Kind, LockEdit, Mark, Members, Op, Payload, PayloadError, Purpose, ServerId,
-    Session, SessionEvent, Step, MAX_LOCK_KEY, MAX_NAME, MAX_PAGE0, MAX_REPLY,
+    Session, SessionEvent, Step, MAX_LOCK_KEY, MAX_NAME, MAX_PAGE0, MAX_REPLY, REPLACES,
 };
 use om_store::model::{self, File, Model};
 use om_store::page::{
@@ -199,6 +199,7 @@ struct Reached {
     new_files_opened: u64,
     new_file_parts: u64,
     new_files_published: u64,
+    new_files_replacing: u64,
     new_files_discarded: u64,
     group_parts: u64,
     groups_closed: u64,
@@ -251,6 +252,10 @@ impl Reached {
             ("files opened by a group", self.new_files_opened),
             ("parts of a new file", self.new_file_parts),
             ("new files published", self.new_files_published),
+            (
+                "new files published in place of a file",
+                self.new_files_replacing,
+            ),
             ("new files discarded", self.new_files_discarded),
         ];
         for kind in Kind::ALL {
@@ -584,12 +589,27 @@ impl Gen {
                     }
                     7..=8 => {
                         self.reached.new_files_published += 1;
-                        let name = self.fresh_name(model);
                         let n = self.rng.below(100);
+                        let mut flags = self.rng.below(2) as u32;
+                        // Now and then in place of a file no open group
+                        // declared a path in, under its name.
+                        let replaceable: Vec<u64> = model
+                            .files
+                            .keys()
+                            .copied()
+                            .filter(|f| declared(model, *f).next().is_none())
+                            .collect();
+                        let name = if !replaceable.is_empty() && self.rng.percent(30) {
+                            self.reached.new_files_replacing += 1;
+                            flags |= REPLACES;
+                            model.files[self.rng.pick(&replaceable)].name.clone()
+                        } else {
+                            self.fresh_name(model)
+                        };
                         let publish = GroupEvent::Publish {
                             id,
                             name,
-                            flags: self.rng.below(2) as u32,
+                            flags,
                             page0: self.rng.bytes(n),
                         };
                         (id, Payload::Group(publish))
@@ -1215,6 +1235,7 @@ fn add(into: &mut Reached, from: Reached) {
     into.new_files_opened += from.new_files_opened;
     into.new_file_parts += from.new_file_parts;
     into.new_files_published += from.new_files_published;
+    into.new_files_replacing += from.new_files_replacing;
     into.new_files_discarded += from.new_files_discarded;
 }
 
@@ -2061,6 +2082,18 @@ fn new_file_group_entries_that_cannot_be_right_are_refused() {
     );
     let built = f.seal(id, &publish(id, b"Invoices"));
     f.refused(&built, Refusal::NameTaken(b"Invoices".to_vec()));
+    // One that replaces names a file that has the name (review of #1872,
+    // round 5).
+    let replacing = |id: u64, name: &[u8]| {
+        Payload::Group(GroupEvent::Publish {
+            id,
+            name: name.to_vec(),
+            flags: REPLACES,
+            page0: vec![9; 10],
+        })
+    };
+    let built = f.seal(id, &replacing(id, b"made"));
+    f.refused(&built, Refusal::NothingToReplace(b"made".to_vec()));
     // A staged group is not published.
     let staged = new_file(&f);
     f.push(
@@ -2076,6 +2109,9 @@ fn new_file_group_entries_that_cannot_be_right_are_refused() {
     );
     let built = f.seal(staged, &publish(staged, b"made"));
     f.refused(&built, Refusal::GroupKind { group: staged });
+    // Nor does one replace a file an open group declared a path in.
+    let built = f.seal(id, &replacing(id, b"Invoices"));
+    f.refused(&built, Refusal::FileInGroup { group: staged });
     f.push(0, Payload::Group(GroupEvent::Discard { id: staged }));
     // Parts go to its tree at once; its publication puts it in the
     // catalog with them.
@@ -2123,6 +2159,47 @@ fn new_file_group_entries_that_cannot_be_right_are_refused() {
         f.push(0, Payload::Group(GroupEvent::Discard { id: group }));
         f.push(added, Payload::File(FileEvent::Removed));
     }
+    // A publication in place of a file, with locks held on it: the file
+    // the name named goes, with its tree, its locks and its group list,
+    // and the name is the new file's, its flags without the replacement's,
+    // in that one entry.
+    let old = new_file(&f);
+    f.push(
+        old,
+        Payload::File(FileEvent::Added {
+            name: b"replaced".to_vec(),
+            flags: 0,
+            page0: Vec::new(),
+        }),
+    );
+    let lock = LockEdit::Set {
+        session: f.alice,
+        key: b"k".to_vec(),
+        user: b"u".to_vec(),
+        value: b"v".to_vec(),
+    };
+    f.push(
+        old,
+        change_of(None, vec![lock], vec![Edit::leaf(p(&[b"o"]), vec![1])]),
+    );
+    let made = new_file(&f);
+    f.push(made, Payload::Group(GroupEvent::NewFile));
+    f.push(
+        made,
+        part(made, Step::Part, vec![Edit::leaf(p(&[b"n"]), vec![2])]),
+    );
+    let mut flagged = replacing(made, b"replaced");
+    if let Payload::Group(GroupEvent::Publish { flags, .. }) = &mut flagged {
+        *flags |= 1;
+    }
+    f.push(made, flagged);
+    compare(&f.store, &f.model, "after a replacement");
+    assert!(!f.model.files.contains_key(&old));
+    assert_eq!(f.model.files[&made].flags, 1);
+    let state = StoreTree::of(&f.store).unwrap();
+    assert_eq!(state.file_named(b"replaced").unwrap(), Some(made));
+    assert_eq!(state.file(made).unwrap().unwrap().flags, 1);
+    assert!(f.store.root(&TreeId::File(old).name()).is_none());
     // A file that stays may keep its (empty) list; a removed file's goes.
     let rows = walk_all(&f.store, f.store.root(&TreeId::Store.name()).unwrap());
     let listed: Vec<u64> = rows

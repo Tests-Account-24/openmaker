@@ -1254,7 +1254,7 @@ synchronous writes and both slots of `state`, two writes and two flushes.
 | A crash | leaves |
 |---|---|
 | before or during step 1 | the old marker; the batch absent, torn, or (if the write landed whole) whole after the marker, kept by the next open |
-| during step 2 | the same, for the part in the current segment; the spare unlisted, removed by the next open |
+| during step 2 | the same, for the part in the current segment; the spare unlisted, removed by the next open: the entries of one flush that reached the spare are lost while those before them in the current segment are kept, so a flush is not whole or nothing across a segment's end, and what must be (a file replaced under its name) is one entry (5.2) |
 | during step 3 | the old copy of `state` or the new one: the batch is durable on the device either way, and the next open moves the marker over it if the copy is the old one (a part in the spare is lost with the old copy, 3.6) |
 | after step 3 | the batch durable |
 
@@ -2288,7 +2288,23 @@ comparison) and a name (`len2`, 1 to 1,024 bytes).
 id (8, not 0); 2 **new file**, nothing more (it opens a group that makes
 a new file, server-storage.md 6.9, whose id, the file's and the group's,
 is the entry's own index); 3 **publish**, the group's id (8, not 0), then
-a name, flags and page 0 as in a `file` entry's *added*.
+a name, flags and page 0 as in a `file` entry's *added*, but that a
+publication's flags may also hold bit 1, **replaces**
+(`entry::REPLACES`), which is never a file's: the file the name names is
+removed in the same application, and the name given to the group's file
+(5.6). A replacement is so one entry, whole or not at all wherever the
+log's boundaries fall (3.8); an `.fmp12` imported in place of the store's
+copy is published this way (server-storage.md 11, "The import"). The
+payload version stays 1: a build before the bit refuses the entry, as of
+flags it does not know, rather than reading it otherwise, so a store
+whose log holds a replacement after the newest checkpoint does not open
+in such a build (its replay is refused at that entry, and nothing is
+changed); once a checkpoint covers the entry, such a build opens it, but
+falls back to the older kept checkpoint only where none of the log after
+it holds one. That is a build that reads `state`'s format version 5
+(section 1); an earlier one refuses the folder at `state`, before any
+entry. A `file` entry *removed* followed by a publication, as
+earlier builds wrote a replacement, still applies as before.
 
 Nothing may follow the last field. Decoding checks every length against
 its bound and against the bytes left before it takes anything, never
@@ -2566,7 +2582,12 @@ Then, by kind:
   a new file (*group kind*), and the name free (*name taken*); the file's
   catalog rows are written as a `file` entry's *added* writes them, the
   group's rows deleted, and its tree, as its parts left it, renamed
-  `file:<id>`: the work does not depend on the group's size.
+  `file:<id>`: the work does not depend on the group's size. With the
+  *replaces* flag, the name must name a file instead (*nothing to
+  replace*), one in which no open group declared a path (*file in
+  group*): that file is removed as a `file` entry's *removed* removes it,
+  but for its name row, which the new file's takes, in the same unit;
+  the catalog keeps the flags without the bit.
 - **empty** discards every open group, as a discard each: a new leader's
   first entry, and a restart's (6.2). **mark** changes nothing else.
 
@@ -2585,7 +2606,8 @@ group's; a part or close for a file its group declared no path in; a
 part's edit outside its group's paths; an edit that meets a path another
 open group declared; the removal of a file an open group declared a path
 in; an entry for the other kind of group; a staged group past 64 MiB; a
-publication under a name taken; any other entry for a file a group is
+publication under a name taken, or one that replaces under a name no
+file has; any other entry for a file a group is
 making; a state or a `members` entry of a tree
 format version this build does not know, or a lower version; a file
 field that does not fit; a file that does not exist; a name taken; an
@@ -2772,6 +2794,8 @@ store whose `state` is gone, reported for a restore (server-storage.md
    counted;
 1. the lock, and `state` opened (1.3), which raises the start count in
    both slots; a creation's marker left by step 5 of 6.1 is removed. A
+   lock another process holds refuses the open (`OpenError::Locked`)
+   before anything is read. A
    folder without `state` is looked at under the lock taken again: when
    `state` has appeared (another process created the store meanwhile), it
    is opened; otherwise the folder is told apart as 6.1 says. When `state`
@@ -2852,7 +2876,10 @@ store whose `state` is gone, reported for a restore (server-storage.md
    segment), the `empty` entry of step 5, if any, is flushed, the
    version then published, which is durable, is checkpointed first (6.6:
    the log retired and dying pages freed as far as the checkpoints and
-   restore points on disk allow), and the entry is appended again, once. A disk that still has no room fails the open
+   restore points on disk allow), and the entry is appended again, once.
+   When the newest checkpoint on disk is of that version already (an open
+   that replayed nothing, with no `empty` entry), none is taken (6.6) and
+   the open fails at once for the room it lacked. A disk that still has no room fails the open
    with `OpenError::Start`, whose remedy is to free space; so does a write
    of the entry, or of the marker, that the disk refuses for room, the
    cause kept through the error.
@@ -3044,8 +3071,11 @@ nothing changed. Then it:
    changed. So an entry that only gives back never needs a new segment;
 2. reserves pages for the entry (`Purpose::Entry`, never the reserve)
    and applies it (`apply::apply`) in its one unit of work, which commits
-   at its end; a unit that runs short is dropped, the reservation
-   extended (doubling), and the entry applied again. A group's part
+   at its end; a unit that runs short sets more pages aside for the entry
+   as it goes (`Reservation::grow_in_place`, doubling each time), so the
+   entry is applied once; only when the page file refuses those pages is
+   the unit dropped, and the entry refused for space as below
+   ([#1614](https://github.com/OpenMaker-Dev/openmaker/issues/1614)). A group's part
    first holds its pages for the close, a close's reservation is what its
    group holds, and a close or a discard may take the reserve (4.8,
    `apply::group_space`). A full disk, a
@@ -3101,7 +3131,22 @@ pass the store's rules (a checkpoint of an entry not yet published, say).
 
 `Store::checkpoint(keep_as)` is refused while entries are applied past
 the published one (flush first): a checkpoint is of the published entry
-only. Then:
+only. On a single server it is refused too, with nothing written, when
+the newest checkpoint on disk is of that entry already (review of #1872,
+round 5, finding 2): it would replace the older kept checkpoint, the one
+an open falls back to when the newest's meta stream or a tree's root page
+does not check (4.7), with a second copy of the newest, so that both
+name the same pages; and what it frees, the log after the older one and
+the pages only it reaches, is what that fallback needs. A restore point
+is so kept, and a dropped one let go, by a checkpoint of a later entry.
+The rule is in `Store::checkpoint_as`, which every checkpoint of a
+single server passes after its open: the store folder's compaction and
+its import's own, the recovery checkpoint before the open's own entries
+(6.2), and any other caller of `Store::checkpoint`. A replay's
+checkpoint during an open (4.8) is of the last entry replayed, past the
+one the open started from: none can be of the newest kept one's entry.
+A member of a cluster may take two at one entry, as it does to retire
+its log while idle; the page file itself takes either. Then:
 
 1. the page file's checkpoint of that entry (4.6), kept as a restore
    point when named;
@@ -3541,10 +3586,10 @@ coming up in repair there is
   groups are open (6.3), and for one start: after an open that used it,
   with no group open, a disk that filled can need space freed before the
   store opens again.
-- Recovery reserves a fixed few pages for each entry and extends them,
-  rather than the count each entry took the first time (`Reservation::taken`):
-  entries do not carry it. An entry the replay extends may take the
-  reserve (4.8).
+- Recovery reserves a fixed few pages for each entry and extends them in
+  place as its unit runs short, applying it once, rather than the count
+  each entry took the first time (`Reservation::taken`): entries do not
+  carry it. An entry the replay extends may take the reserve (4.8).
 - The threaded front of the engine (an applying thread, group commit
   across callers, background checkpoints, the limits of server-storage.md
   6.11) is not built: the caller drives every step.

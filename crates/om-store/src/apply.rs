@@ -333,6 +333,9 @@ pub enum Refusal {
     InGroup { group: u64, edit: usize },
     /// A file in which open group `group` declared a path is removed.
     FileInGroup { group: u64 },
+    /// A publication that replaces the file a name names, and no file has
+    /// that name.
+    NothingToReplace(Vec<u8>),
     /// The entry is for the other kind of group than open group `group`
     /// is: a close, an open or a publication that does not fit it.
     GroupKind { group: u64 },
@@ -373,6 +376,9 @@ impl fmt::Display for Refusal {
             }
             Refusal::NoSuchFile(id) => write!(f, "file {id} does not exist"),
             Refusal::NameTaken(name) => write!(f, "a file is named {}", name.escape_ascii()),
+            Refusal::NothingToReplace(name) => {
+                write!(f, "no file is named {} to replace", name.escape_ascii())
+            }
             Refusal::SessionNotOpen(s) => write!(f, "session {s:?} is not open"),
             Refusal::Sequence { session, last, seq } => write!(
                 f,
@@ -2145,12 +2151,36 @@ fn plan<S: PageStore + ?Sized>(
             if row.kind != GroupKind::NewFile {
                 return Err(Refusal::GroupKind { group: *id }.into());
             }
-            if state.file_named(name)?.is_some() {
-                return Err(Refusal::NameTaken(name.clone()).into());
+            match (state.file_named(name)?, flags & crate::entry::REPLACES != 0) {
+                (None, false) => {}
+                (Some(_), false) => return Err(Refusal::NameTaken(name.clone()).into()),
+                (None, true) => return Err(Refusal::NothingToReplace(name.clone()).into()),
+                // The file the name names is removed as a `file` entry's
+                // *removed* removes it, but for its name row, which the new
+                // file's takes: in this one application, so that the name
+                // never lacks a file (format section 5.2).
+                (Some(old), true) => {
+                    if let Some(&group) = state.groups_in(old)?.first() {
+                        return Err(Refusal::FileInGroup { group }.into());
+                    }
+                    plan.store.push(Edit::delete(file_path(old)));
+                    plan.store.push(Edit::delete(groups_in(old)));
+                    state.each_file_lock_list(old, |list| {
+                        plan.store.push(Edit::delete(list));
+                        Ok(())
+                    })?;
+                    root_of(old)?;
+                    plan.drop = Some(old);
+                }
             }
             // The file takes its place in the catalog, and its tree, as
             // the parts left it, the file's name.
-            plan.store.extend(catalog_rows(*id, name, *flags, page0));
+            plan.store.extend(catalog_rows(
+                *id,
+                name,
+                *flags & !crate::entry::REPLACES,
+                page0,
+            ));
             plan_end(state, *id, GroupKind::NewFile, &mut plan)?;
             plan.publish = Some(*id);
         }
