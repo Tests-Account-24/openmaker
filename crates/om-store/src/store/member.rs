@@ -114,6 +114,9 @@ pub(crate) enum Fencing {
     /// A restart takes the marker's index as the required end when it is
     /// lower than the one recorded.
     EndLoweredByRestart,
+    /// An open finishes an install by the shape of the disk, with no
+    /// record (`consensus::Plant::InstallFinishedByShape`).
+    InstallByShape,
 }
 
 impl Fencing {
@@ -517,14 +520,22 @@ impl Store {
                 hash: Hash(e.hash),
             };
             #[cfg(test)]
-            self.applied
-                .push((e.index, e.hash, newest_root_hashes(&self.pages)));
+            {
+                // A schedule of thousands of trees leaves the roots out
+                // ([`Store::record_roots`]): each costs every tree's name.
+                let roots = if self.record_roots {
+                    newest_root_hashes(&self.pages)
+                } else {
+                    Vec::new()
+                };
+                self.applied.push((e.index, e.hash, roots));
+            }
         }
         self.publish_at(last)
     }
 
     /// Publishes the version of applied entry `last`.
-    fn publish_at(&mut self, last: Position) -> Result<(), WriteError> {
+    pub(super) fn publish_at(&mut self, last: Position) -> Result<(), WriteError> {
         if last.index == self.published.position.index {
             return Ok(());
         }
@@ -563,6 +574,14 @@ impl Store {
             .iter()
             .map(|(name, root)| (name.clone(), root.hash))
             .collect()
+    }
+
+    /// Whether each entry applied records the hashes of the state's trees
+    /// after it (tests): a fixed schedule that writes thousands of trees
+    /// leaves them out while it does, since each record costs every tree.
+    #[cfg(test)]
+    pub(crate) fn record_roots(&mut self, record: bool) {
+        self.record_roots = record;
     }
 
     /// Each entry applied since the last call, with its hash and the hashes

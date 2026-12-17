@@ -43,18 +43,27 @@
 //! The leader reports it ([`Core::fenced`]), sends it entries once it
 //! says it stores them, and counts none of its answers.
 //!
+//! **State** (section 7.5, "State, as built"). A leader offers a member it
+//! reports behind ([`Core::behind`]) a copy of its newest checkpoint,
+//! pinned ([`Body::StateOffer`], [`Action::OfferState`]), at each
+//! heartbeat, and ends the pin when the member is no longer behind, starts
+//! again, or has not asked within the bounds, or when it leaves office. The
+//! member takes an offer only from the leader it follows in its term,
+//! naming its start, of a state past its published entry, and in repair
+//! once its required end is recorded; it asks for what it lacks
+//! ([`Body::StateWant`], [`Body::StateGive`]) and installs the copy
+//! ([`Action::Install`]); a member in repair leaves on the install when
+//! the state reaches its required end. The walk and the install are the
+//! store's ([`crate::copy`]).
+//!
 //! Not built here, and where it will act:
-//! - state transfer to a member in repair whose log no longer reaches the
-//!   leader's base: it stays in repair (section 7.5). A member whose log
-//!   does not hold every entry through its marker, or that has no usable
-//!   checkpoint, does not open at all;
+//! - a member whose log does not hold every entry through its marker, or
+//!   that has no usable checkpoint, does not open at all
+//!   ([#1227](https://github.com/OpenMaker-Dev/openmaker/issues/1227));
 //! - the members of section 7.6: [`Config::members`] is the fixed set
 //!   given when the cluster is made. The latest `members` entry in the log
 //!   would replace it in [`Core::members`], which elections, votes and
 //!   counting ask;
-//! - state transfer to a follower that the leader's log no longer reaches
-//!   back for: such a follower is reported in [`Core::behind`] and stays
-//!   behind;
 //! - sessions and locks in the log (section 7.3), clients (section 7.4)
 //!   and checking an operation against the leader's working state before
 //!   it is proposed (section 7.2). Until that check exists, proposing is
@@ -65,6 +74,7 @@
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::sync::Arc;
 
+use crate::copy::{Give, Want};
 use crate::entry::{Payload, ServerId};
 use crate::log::MAX_INDEX;
 use crate::state::Repair;
@@ -125,7 +135,15 @@ pub struct Config {
     /// A defect planted for the simulator to find (section 12).
     #[cfg(test)]
     pub plant: Option<Plant>,
+    /// A fixed schedule's pin, scaled down: the election timeouts a copy
+    /// stays open for, in place of [`PIN_TIMEOUTS`].
+    #[cfg(test)]
+    pub pin_timeouts: Option<u64>,
 }
+
+/// The election timeouts a copy stays open for at most (section 7.5, "The
+/// pin"; OpenMaker's bound): its leader then ends its pin, and offers again.
+pub const PIN_TIMEOUTS: u64 = 64;
 
 impl Config {
     /// Refused settings: members missing or repeated, this member not
@@ -281,6 +299,85 @@ pub enum Plant {
     /// An answer whose check point the member cannot compare still counts
     /// as its term's answer: the member asks no more in that term.
     UncomparedAnswerCounts,
+    /// A member takes a copy of a state offered by a leader of an earlier
+    /// term than its own (section 7.5, "State, as built").
+    StateOfEarlierTerm,
+    /// A copy is installed before every page of it is taken.
+    InstalledPartWay,
+    /// A page of a copy is taken without its hash compared with the one its
+    /// parent names.
+    PageHashUnchecked,
+    /// A member not in repair takes a copy of a state older than the one it
+    /// has published.
+    InstallOlderThanPublished,
+    /// An install keeps the log although it does not hold the installed
+    /// entry.
+    LogKeptAcrossInstall,
+    /// An install that discards the log leaves the marker where it was.
+    MarkerNotMoved,
+    /// A leader's pin of the state it offers ends as soon as it is offered.
+    PinReleasedEarly,
+    /// A leader's pins never end.
+    PinNeverReleased,
+    /// A member in repair leaves on an install of a state before its
+    /// required end.
+    LeaveByStateBeforeEnd,
+    /// A member in repair keeps its copy across a higher term and leaves on
+    /// its install, a state of an earlier term's leader.
+    LeaveByStateEarlierTerm,
+    /// A member in repair that leaves on an install acknowledges the next
+    /// append before its clearing runs.
+    AckBeforeStateClearing,
+    /// An install records nothing in `state` before its checkpoint, so an
+    /// open after a crash cannot tell that it was under way.
+    InstallUnrecorded,
+    /// An open finishes an install by the shape of the disk, with no
+    /// record: the newest checkpoint past the marker, and the log not
+    /// holding its entry.
+    InstallFinishedByShape,
+    /// The log is kept across an install whenever it reaches the state's
+    /// index, whatever entry it holds there.
+    LogKeptByIndex,
+    /// A copy dropped keeps the pages it took held.
+    CopyPagesKept,
+    /// A leader's pin has no bound on its age: a member that keeps asking
+    /// holds it, and the leader's log, for good.
+    PinAgeless,
+    /// A page the member keeps under the copy is taken without reading and
+    /// checking it.
+    KeptUnchecked,
+    /// A new copy of the state a member is copying, from the same leader,
+    /// begins again from nothing.
+    CopyNotContinued,
+    /// A member takes an offer of a state past every committed position its
+    /// leader has sent it.
+    OfferUnbounded,
+    /// A member's copy takes pages past the count the offer declared.
+    CopyUncapped,
+    /// A member keeps a copy while it publishes short of the copy's state:
+    /// dropped only once its publishing reaches it (round 1's rule), though
+    /// its store installs a copy only over the version it began on.
+    CopyKeptWhilePublishing,
+    /// The install's record left in `state` when the install fails before
+    /// its checkpoint.
+    RecordLeftOnFailure,
+    /// The install's checkpoint number left free for the member's own next
+    /// checkpoint, and the record left on a failed install.
+    InstallNumberShared,
+    /// A copy is installed without comparing its state's own last entry
+    /// applied with the entry the offer named.
+    OfferUnchecked,
+    /// A copy is installed without comparing its table of trees with the
+    /// trees its store tree accounts for.
+    TableUnchecked,
+    /// A copy's table is taken without comparing its digest with the one
+    /// the offer gave.
+    DigestUnchecked,
+    /// A copy that goes on under a new offer of the same state asks for the
+    /// rows it took again, from the first, and compares them (round 4's
+    /// rule, `d85fb9bcb`): a table that takes longer than a pin to give is
+    /// never got past.
+    RowsComparedAgain,
 }
 
 /// How a member's open keeps the fence, by the planted defect.
@@ -294,6 +391,7 @@ fn fencing(cfg: &Config) -> Fencing {
             Some(Plant::MarkUnsettled) => Fencing::MarkUnsettled,
             Some(Plant::UnreadableUnrecorded) => Fencing::UnreadableUnrecorded,
             Some(Plant::EndLoweredByRestart) => Fencing::EndLoweredByRestart,
+            Some(Plant::InstallFinishedByShape) => Fencing::InstallByShape,
             _ => Fencing::Kept,
         }
     }
@@ -426,6 +524,31 @@ pub enum Body {
         at: Pos,
         hash: [u8; 32],
     },
+    /// The leader offers the member's start `start` a copy of its state
+    /// (section 7.5, "State, as built"): copy `copy`, the state at entry
+    /// `at` with its `hash`, in tree format `format`, of `trees` trees and
+    /// at most `pages` pages, its table's digest `digest`
+    /// ([`crate::copy::table_digest`]).
+    StateOffer {
+        start: u64,
+        copy: u64,
+        at: Pos,
+        hash: [u8; 32],
+        format: u8,
+        trees: u32,
+        pages: u64,
+        digest: [u8; 32],
+    },
+    /// The member asks for what it lacks of copy `copy`.
+    StateWant {
+        copy: u64,
+        want: Want,
+    },
+    /// The leader gives what a request of copy `copy` asked.
+    StateGive {
+        copy: u64,
+        give: Give,
+    },
 }
 
 /// What an append's consistency check found at a member in repair: the
@@ -487,6 +610,11 @@ impl Body {
             }
             Body::End { at } => at.is_none_or(|a| a <= MAX_INDEX),
             Body::EndReply { last, at, .. } => *last <= MAX_INDEX && at.bounded(),
+            Body::StateOffer { at, trees, .. } => {
+                at.bounded() && *trees as usize <= crate::pagefile::MAX_TREES
+            }
+            Body::StateWant { want, .. } => want.bounded(),
+            Body::StateGive { give, .. } => give.bounded(),
         }
     }
 }
@@ -548,6 +676,56 @@ pub enum Action {
         asked: u64,
         at: Option<u64>,
     },
+    /// Pin the newest checkpoint for copy `copy` of member `to`'s start
+    /// `member_start`, or keep the one pinned for it, and offer it
+    /// ([`Body::StateOffer`]); nothing when none can be pinned.
+    OfferState {
+        to: ServerId,
+        term: u64,
+        start: u64,
+        copy: u64,
+        member_start: u64,
+    },
+    /// Answer `to`'s request of copy `copy` from the state pinned for it
+    /// ([`Body::StateGive`]).
+    GiveState {
+        to: ServerId,
+        term: u64,
+        start: u64,
+        copy: u64,
+        want: Want,
+    },
+    /// End the copy pinned for that member, or for every member.
+    Unpin(Option<ServerId>),
+    /// Begin a copy of the state at `at`, with `hash`, of `trees` trees
+    /// whose table has the digest `digest`, and at most `pages` pages,
+    /// replacing any other; then report it ([`Core::copy_begun`]).
+    BeginCopy {
+        at: Pos,
+        hash: [u8; 32],
+        trees: u32,
+        pages: u64,
+        digest: [u8; 32],
+    },
+    /// Planted (`Plant::RowsComparedAgain`): go on with the copy under a
+    /// new offer of the same state, asking for the rows it took again and
+    /// comparing them.
+    #[cfg(test)]
+    ContinueCopy,
+    /// Ask `to` for what copy `copy` lacks ([`Body::StateWant`]).
+    WantState {
+        to: ServerId,
+        term: u64,
+        start: u64,
+        copy: u64,
+    },
+    /// Take what an answer gives into the copy; then report it
+    /// ([`Core::state_taken`]).
+    TakeState(Give),
+    /// Install the complete copy; then report it ([`Core::installed`]).
+    Install,
+    /// Drop the copy: what it took is given back.
+    DropCopy,
     /// Send `to` the durable entries from `first`, at most through `last`
     /// and within `batch_bytes`, none past `max_entry`, after `prev`, as
     /// [`Body::Append`] (none when `last < first`: a heartbeat); then
@@ -625,6 +803,41 @@ struct Progress {
     /// The leader's tick when the follower last answered: a new leader
     /// takes every follower as heard when it begins.
     heard_at: u64,
+    /// The copy of the leader's state offered to it, while it is behind.
+    copy: Option<CopyOut>,
+}
+
+/// A copy of its state a leader offered a member (section 7.5, "State, as
+/// built").
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct CopyOut {
+    copy: u64,
+    /// The member's start the copy is for.
+    start: u64,
+    /// The leader's ticks when it was offered, and when the member last
+    /// asked for it.
+    opened: u64,
+    heard: u64,
+}
+
+/// A copy of its leader's state a member takes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CopyIn {
+    pub leader: ServerId,
+    pub term: u64,
+    /// The leader's start count.
+    pub leader_start: u64,
+    pub copy: u64,
+    pub at: Pos,
+    pub hash: [u8; 32],
+    /// The number of trees the offer gave.
+    pub trees: u32,
+    /// The digest of the state's table the offer gave.
+    pub digest: [u8; 32],
+    /// Its clock when it last asked, or was last answered.
+    asked: u64,
+    /// Every page is taken: it is installed once nothing is pending.
+    complete: bool,
 }
 
 impl Progress {
@@ -643,6 +856,7 @@ impl Progress {
             acked: false,
             before_rise: None,
             heard_at: now,
+            copy: None,
         }
     }
 }
@@ -712,6 +926,21 @@ pub struct Core {
     /// recorded after the next flush.
     #[cfg(test)]
     late_end: bool,
+    /// Planted (`Plant::AckBeforeStateClearing`): the clearing an install
+    /// asked for, held until after the next acknowledgement.
+    #[cfg(test)]
+    late_leave: Vec<Action>,
+    /// The copies a leader offered, counted: the next one's number.
+    copies: u64,
+    /// The leader asked for a pin since it last ended them all.
+    pinning: bool,
+    /// Ticks taken, in every role.
+    clock: u64,
+    /// The copy of its leader's state this member takes.
+    receiving: Option<CopyIn>,
+    /// The leader of a term and the highest committed position it has sent
+    /// this member in its appends: no state it offers lies past it.
+    shown: Option<(ServerId, u64, u64)>,
     rng: u64,
 }
 
@@ -761,6 +990,13 @@ impl Core {
             unreadable: rec.unreadable,
             #[cfg(test)]
             late_end: false,
+            #[cfg(test)]
+            late_leave: Vec::new(),
+            copies: 0,
+            pinning: false,
+            clock: 0,
+            receiving: None,
+            shown: None,
             rng,
             cfg,
         })
@@ -863,9 +1099,9 @@ impl Core {
     }
 
     /// The followers the leader's log no longer reaches back for: a probe
-    /// at its base was refused. They need a state transfer, which is not
-    /// built, and stay behind. A follower that refused an entry for its
-    /// size is [`Core::blocked`] instead.
+    /// at its base was refused. Each is offered a copy of the leader's
+    /// state at every heartbeat (section 7.5). A follower that refused an
+    /// entry for its size is [`Core::blocked`] instead.
     pub fn behind(&self) -> &BTreeSet<ServerId> {
         &self.behind
     }
@@ -957,6 +1193,24 @@ impl Core {
     /// A tick of the clock.
     pub fn tick(&mut self) -> Vec<Action> {
         let mut out = Vec::new();
+        self.clock = self.clock.saturating_add(1);
+        self.tick_in(&mut out);
+        self.copies_due(&mut out);
+        self.copies_held(&mut out);
+        out
+    }
+
+    /// The election timeouts a copy stays open for ([`PIN_TIMEOUTS`]).
+    fn pin_timeouts(&self) -> u64 {
+        #[cfg(test)]
+        if let Some(n) = self.cfg.pin_timeouts {
+            return n;
+        }
+        PIN_TIMEOUTS
+    }
+
+    fn tick_in(&mut self, out: &mut Vec<Action>) {
+        let out = &mut *out;
         if self.role == Role::Leader {
             self.beat = self.beat.saturating_add(1);
             self.ticks = self.ticks.saturating_add(1);
@@ -975,23 +1229,41 @@ impl Core {
             if heard < self.majority() {
                 self.follow(None);
                 self.elapsed = 0;
-                return out;
+                return;
+            }
+            // A copy ends when its member has not asked for it within two
+            // election timeouts, or once it has been open for 64
+            // (OpenMaker's bounds, section 7.5): no member holds the
+            // leader's pin, and with it its space and log, for longer.
+            let ended: Vec<ServerId> = self
+                .progress
+                .iter()
+                .filter(|(_, p)| {
+                    p.copy.is_some_and(|c| {
+                        let aged = now - c.opened >= self.pin_timeouts().saturating_mul(election)
+                            && !planted!(self, PinAgeless);
+                        now - c.heard >= 2 * election || aged
+                    })
+                })
+                .map(|(id, _)| *id)
+                .collect();
+            for to in ended {
+                self.end_copy(out, to);
             }
             if self.beat >= self.cfg.heartbeat {
                 self.beat = 0;
                 for to in self.others() {
-                    self.replicate(&mut out, to, true);
+                    self.replicate(out, to, true);
                 }
             }
-            return out;
+            return;
         }
         self.elapsed = self.elapsed.saturating_add(1);
         if self.elapsed >= self.timeout {
             self.elapsed = 0;
             self.timeout = draw(&mut self.rng, self.cfg.election);
-            self.pre_vote(&mut out);
+            self.pre_vote(out);
         }
-        out
     }
 
     /// Asks the others whether they would vote for it (section 7.1), its
@@ -1156,6 +1428,9 @@ impl Core {
             if late {
                 out.extend(leave);
             }
+            // Planted: an install's clearing, after the acknowledgement.
+            #[cfg(test)]
+            out.append(&mut self.late_leave);
             let through = if planted!(self, PublishDurable) {
                 self.durable
             } else if planted!(self, PublishLeaderCommitted) {
@@ -1168,9 +1443,30 @@ impl Core {
         out
     }
 
-    /// The publish the core asked for is done, through `published`.
-    pub fn published_to(&mut self, published: u64) {
+    /// The publish the core asked for is done, through `published`. A copy
+    /// open while the member publishes past the entry it had published is
+    /// dropped at once (section 7.5): it is compared with the version the
+    /// member had published when it began, and its store installs it only
+    /// over that version, so from that publish on it can never be
+    /// installed. So it goes when the member catches up by its leader's
+    /// entries after all while it copies, whether or not it has reached the
+    /// copy's state.
+    pub fn published_to(&mut self, published: u64) -> Vec<Action> {
+        let before = self.published;
         self.published = self.published.max(published);
+        let mut out = Vec::new();
+        let passed = self.receiving.is_some_and(|r| {
+            if planted!(self, CopyKeptWhilePublishing) {
+                r.at.index <= self.published
+            } else {
+                self.published > before
+            }
+        });
+        if passed {
+            self.receiving = None;
+            out.push(Action::DropCopy);
+        }
+        out
     }
 
     /// The comparison the core asked for ([`Action::Compare`]) found this
@@ -1264,6 +1560,20 @@ impl Core {
     /// that may carry nothing. A follower whose next entry the log no
     /// longer holds is probed at the log's base first.
     fn replicate(&mut self, out: &mut Vec<Action>, to: ServerId, heartbeat: bool) {
+        if !self.progress.contains_key(&to) {
+            return;
+        }
+        self.send_append(out, to, heartbeat);
+        // Behind: at each heartbeat the member is offered a copy of the
+        // leader's state (section 7.5, "State, as built"), after the append
+        // that tells it the committed position the state lies within.
+        if heartbeat && self.behind.contains(&to) {
+            self.offer(out, to);
+        }
+    }
+
+    /// The append [`Core::replicate`] sends `to`, if any.
+    fn send_append(&mut self, out: &mut Vec<Action>, to: ServerId, heartbeat: bool) {
         let base = self.base;
         let (durable, batch, term, start, committed) = (
             self.durable,
@@ -1320,6 +1630,48 @@ impl Core {
         });
     }
 
+    /// Offers member `to`, which is behind, a copy of the leader's state:
+    /// the copy offered to its start already, again, or a new one, whose
+    /// number the member's answers must name.
+    fn offer(&mut self, out: &mut Vec<Action>, to: ServerId) {
+        let now = self.ticks;
+        let member_start = self.starts.get(&to).copied().unwrap_or(0);
+        let next = self.copies.saturating_add(1);
+        let Some(p) = self.progress.get_mut(&to) else {
+            return;
+        };
+        let copy = match p.copy {
+            Some(c) if c.start == member_start => c.copy,
+            _ => {
+                p.copy = Some(CopyOut {
+                    copy: next,
+                    start: member_start,
+                    opened: now,
+                    heard: now,
+                });
+                self.copies = next;
+                next
+            }
+        };
+        self.pinning = true;
+        out.push(Action::OfferState {
+            to,
+            term: self.term,
+            start: self.start,
+            copy,
+            member_start,
+        });
+    }
+
+    /// Ends the copy offered to `to`, and its pin.
+    fn end_copy(&mut self, out: &mut Vec<Action>, to: ServerId) {
+        if let Some(p) = self.progress.get_mut(&to) {
+            if p.copy.take().is_some() && !planted!(self, PinNeverReleased) {
+                out.push(Action::Unpin(Some(to)));
+            }
+        }
+    }
+
     /// The leader commits the last entry of its own term that a majority
     /// holds durable, its own copy counting as one (section 7.1).
     fn advance(&mut self, out: &mut Vec<Action>) {
@@ -1337,6 +1689,12 @@ impl Core {
 
     /// A message from another member.
     pub fn receive(&mut self, m: Message) -> Vec<Action> {
+        let mut out = self.receive_in(m);
+        self.copies_held(&mut out);
+        out
+    }
+
+    fn receive_in(&mut self, m: Message) -> Vec<Action> {
         let mut out = Vec::new();
         if m.to != self.cfg.me || m.from == self.cfg.me || !self.members().contains(&m.from) {
             return out;
@@ -1368,7 +1726,12 @@ impl Core {
                 // is tested against, when that answer says it is in repair
                 // (section 7.1, "Repair, as built").
                 let before = p.before_rise.map_or(p.sent, |b| b.max(p.sent));
+                // A copy offered to the earlier start ends with it.
+                let ended = p.copy.is_some() && !planted!(self, PinNeverReleased);
                 *p = Progress::new(next, now);
+                if ended {
+                    out.push(Action::Unpin(Some(m.from)));
+                }
                 p.heard_at = heard_at;
                 if keep_blocked {
                     p.blocked = blocked;
@@ -1497,8 +1860,293 @@ impl Core {
                 at,
                 hash,
             } => self.on_end(&mut out, m.from, m.term, start, last, at, hash),
+            Body::StateOffer {
+                start,
+                copy,
+                at,
+                hash,
+                format,
+                trees,
+                pages,
+                digest,
+            } => {
+                let offer = CopyIn {
+                    leader: m.from,
+                    term: m.term,
+                    leader_start: m.start,
+                    copy,
+                    at,
+                    hash,
+                    trees,
+                    digest,
+                    asked: self.clock,
+                    complete: false,
+                };
+                self.on_offer(&mut out, offer, start, format, trees, pages);
+            }
+            Body::StateWant { copy, want } => {
+                // The leader answers a request of its own term for the copy
+                // it offered that member's start.
+                let now = self.ticks;
+                let (term, start) = (self.term, self.start);
+                let ours = self.role == Role::Leader && m.term == self.term;
+                let copy_of = self.progress.get_mut(&m.from).and_then(|p| p.copy.as_mut());
+                if let Some(c) = copy_of.filter(|c| ours && c.copy == copy && c.start == m.start) {
+                    c.heard = now;
+                    out.push(Action::GiveState {
+                        to: m.from,
+                        term,
+                        start,
+                        copy,
+                        want,
+                    });
+                }
+            }
+            Body::StateGive { copy, give } => {
+                // Only the answer of the copy taken, from its leader, in its
+                // term and that leader's start.
+                let ours = self.receiving.is_some_and(|r| {
+                    r.leader == m.from
+                        && r.term == m.term
+                        && r.leader_start == m.start
+                        && r.copy == copy
+                        && !r.complete
+                });
+                if ours {
+                    if let Some(r) = self.receiving.as_mut() {
+                        r.asked = self.clock;
+                    }
+                    out.push(Action::TakeState(give));
+                }
+            }
         }
         out
+    }
+
+    /// A member takes a copy its leader offered (section 7.5, "State, as
+    /// built"): only from the leader it follows in its term, naming its
+    /// start, in its tree format, of a state past its published entry, and,
+    /// in repair, once its required end is recorded. An offer of the copy
+    /// it takes already changes nothing; another replaces it.
+    fn on_offer(
+        &mut self,
+        out: &mut Vec<Action>,
+        offer: CopyIn,
+        start: u64,
+        format: u8,
+        trees: u32,
+        pages: u64,
+    ) {
+        let earlier = offer.term < self.term && planted!(self, StateOfEarlierTerm);
+        let current = offer.term == self.term
+            && self.role == Role::Follower
+            && self.leader == Some(offer.leader);
+        let past = offer.at.index > self.published || planted!(self, InstallOlderThanPublished);
+        let end_known = self.repair.is_none_or(|r| r.required_end.is_some());
+        // Of no entry past what this leader has said it committed, in its
+        // appends of this term (OpenMaker's decision: the member cannot
+        // check the state's entry, but a leader offers only its checkpoint,
+        // which it has committed and sent before it offers).
+        let shown = self
+            .shown
+            .is_some_and(|(l, t, c)| (l, t) == (offer.leader, offer.term) && offer.at.index <= c);
+        let bounded = shown || earlier || planted!(self, OfferUnbounded);
+        if !(current || earlier)
+            || !bounded
+            || start != self.start
+            || format != crate::page::FORMAT_VERSION
+            || !past
+            || !end_known
+        {
+            return;
+        }
+        let Some(r) = self.receiving.as_mut() else {
+            self.receiving = Some(offer);
+            out.push(Action::BeginCopy {
+                at: offer.at,
+                hash: offer.hash,
+                trees,
+                pages,
+                digest: offer.digest,
+            });
+            return;
+        };
+        let leader = (r.leader, r.term, r.leader_start);
+        if leader == (offer.leader, offer.term, offer.leader_start) {
+            if r.copy == offer.copy {
+                return;
+            }
+            // A new copy of the same state from the same leader and start,
+            // its last pin ended (by age, or by a pause in the member's
+            // requests): the member goes on with every row and page it
+            // took, under the new copy's number, and asks for nothing again
+            // (OpenMaker's decision: the same digest names the same table,
+            // so what it took is that state's; a table that takes longer
+            // than a pin to give is still got past). An offer of the same
+            // entry with another digest is another state.
+            if (r.at, r.hash, r.trees, r.digest)
+                == (offer.at, offer.hash, offer.trees, offer.digest)
+                && !planted!(self, CopyNotContinued)
+            {
+                r.copy = offer.copy;
+                #[cfg(test)]
+                if planted!(self, RowsComparedAgain) {
+                    out.push(Action::ContinueCopy);
+                }
+                if !r.complete {
+                    self.want(out);
+                }
+                return;
+            }
+        }
+        self.receiving = Some(offer);
+        out.push(Action::BeginCopy {
+            at: offer.at,
+            hash: offer.hash,
+            trees,
+            pages,
+            digest: offer.digest,
+        });
+    }
+
+    /// The copy began, or (`begun` false) could not: the member asks for
+    /// what it lacks, or forgets the copy.
+    pub fn copy_begun(&mut self, begun: bool) -> Vec<Action> {
+        let mut out = Vec::new();
+        if !begun {
+            self.receiving = None;
+            return out;
+        }
+        self.want(&mut out);
+        out
+    }
+
+    /// The copy took an answer: something `new`, and whether it is now
+    /// `complete`. Complete, it is installed once nothing is pending;
+    /// otherwise the member asks again when the answer brought something.
+    pub fn state_taken(&mut self, new: bool, complete: bool) -> Vec<Action> {
+        let mut out = Vec::new();
+        let Some(r) = self.receiving.as_mut() else {
+            return out;
+        };
+        if complete {
+            r.complete = true;
+            self.copies_due(&mut out);
+        } else if new {
+            self.want(&mut out);
+        }
+        out
+    }
+
+    /// The copy could not go on, and was dropped: a later offer begins
+    /// another.
+    pub fn copy_dropped(&mut self) {
+        self.receiving = None;
+    }
+
+    /// The copy is installed: the store's log and positions are now `rec`'s.
+    /// A member in repair counts the state for the entries it covers when
+    /// the leader of its term offered it (section 7.5), and leaves when that
+    /// reaches its required end, its clearing ahead of anything else.
+    pub fn installed(&mut self, rec: &Recovered) -> Vec<Action> {
+        let mut out = Vec::new();
+        let Some(r) = self.receiving.take() else {
+            return out;
+        };
+        let held = u64::try_from(rec.terms.len()).unwrap_or(u64::MAX);
+        self.base = rec.base;
+        self.terms = rec.terms.clone();
+        self.durable = rec.base.index.saturating_add(held);
+        self.committed = self.committed.max(rec.committed);
+        self.published = rec.published;
+        self.unreadable = rec.unreadable;
+        let counts = r.term == self.term || planted!(self, LeaveByStateEarlierTerm);
+        if self.repair.is_some() && counts {
+            let through = match self.chain {
+                Some((t, i)) if t == self.term => i.max(r.at.index),
+                _ => r.at.index,
+            };
+            self.chain = Some((self.term, through));
+            let leave = if planted!(self, LeaveByStateBeforeEnd) {
+                // Planted: the state counts for leaving whatever the end.
+                self.repair = None;
+                self.chain = None;
+                self.answered = None;
+                vec![Action::Leave]
+            } else {
+                self.leave_if_due().into_iter().collect()
+            };
+            if planted!(self, AckBeforeStateClearing) {
+                // Planted: the clearing waits for the next flush, after the
+                // acknowledgement it answers.
+                #[cfg(test)]
+                self.late_leave.extend(leave);
+            } else {
+                out.extend(leave);
+            }
+        }
+        out
+    }
+
+    /// The copy this member takes, if any.
+    pub fn receiving(&self) -> Option<CopyIn> {
+        self.receiving
+    }
+
+    /// Asks the copy's leader for what it lacks.
+    fn want(&mut self, out: &mut Vec<Action>) {
+        let (term, start) = (self.term, self.start);
+        if let Some(r) = self.receiving.as_mut() {
+            r.asked = self.clock;
+            out.push(Action::WantState {
+                to: r.leader,
+                term,
+                start,
+                copy: r.copy,
+            });
+        }
+    }
+
+    /// A member's copy, on the clock: installed once complete and nothing
+    /// is pending; asked again when nothing came for two heartbeats.
+    fn copies_due(&mut self, out: &mut Vec<Action>) {
+        let Some(r) = self.receiving else {
+            return;
+        };
+        if r.complete {
+            // Asked once: the install's report clears the copy.
+            if self.pending.is_none() && r.asked != u64::MAX {
+                out.push(Action::Install);
+                if let Some(r) = self.receiving.as_mut() {
+                    r.asked = u64::MAX;
+                }
+            }
+            return;
+        }
+        if self.clock.saturating_sub(r.asked) >= 2 * self.cfg.heartbeat {
+            self.want(out);
+        }
+    }
+
+    /// What the roles allow of copies, after every input: a member keeps
+    /// its copy only while it follows the copy's leader in the copy's term;
+    /// a leader's pins end when it no longer leads.
+    fn copies_held(&mut self, out: &mut Vec<Action>) {
+        let kept = planted!(self, StateOfEarlierTerm) || planted!(self, LeaveByStateEarlierTerm);
+        if let Some(r) = self.receiving {
+            let follows = self.role == Role::Follower && self.leader == Some(r.leader);
+            let held = follows && self.term == r.term;
+            if !held && !kept {
+                self.receiving = None;
+                out.push(Action::DropCopy);
+            }
+        }
+        if self.pinning && self.role != Role::Leader {
+            self.pinning = false;
+            if !planted!(self, PinNeverReleased) {
+                out.push(Action::Unpin(None));
+            }
+        }
     }
 
     /// Whether a message is well formed: every term and index within its
@@ -1614,6 +2262,28 @@ impl Core {
                 let end_within = at.index <= *last;
                 let end_term = at.term <= m.term;
                 end_position && end_within && end_term
+            }
+            Body::StateOffer {
+                at, trees, pages, ..
+            } => {
+                // A state is of a committed entry, at or after the first,
+                // of no later term than its sender's, with a root page for
+                // each of its trees; and before the log's last index, since
+                // a member that installs it begins its log after it.
+                let offer_position = pos(at) && at.index > 0;
+                let offer_before_last = at.index < MAX_INDEX;
+                let offer_term = at.term <= m.term;
+                let offer_pages = *pages >= u64::from(*trees);
+                offer_position && offer_before_last && offer_term && offer_pages
+            }
+            Body::StateWant { .. } => true,
+            Body::StateGive { give, .. } => {
+                // Rows in order, one position after another.
+                let give_rows = give
+                    .rows
+                    .windows(2)
+                    .all(|w| w[1].index == w[0].index.wrapping_add(1) && w[0].name < w[1].name);
+                give_rows
             }
         }
     }
@@ -1798,6 +2468,8 @@ impl Core {
                     p.next = p.held + 1;
                 }
                 self.behind.remove(&from);
+                // No longer behind: the copy, installed or not, has ended.
+                self.end_copy(out, from);
                 if counted {
                     self.advance(out);
                 }
@@ -1946,6 +2618,13 @@ impl Core {
             self.follow(Some(from));
         }
         self.elapsed = 0;
+        // What this leader has shown of its committed position, in this
+        // term: an offer of a state past it is not taken (section 7.5).
+        let shown = self
+            .shown
+            .filter(|(l, t, _)| (*l, *t) == (from, term))
+            .map_or(0, |(_, _, c)| c);
+        self.shown = Some((from, term, shown.max(committed)));
         // Its term recorded before it answers, however it came by it.
         if !planted!(self, AppendTermUnsaved) {
             self.persist(out);
@@ -2150,6 +2829,8 @@ pub struct Performed {
     pub committed: Option<u64>,
     /// How far an [`Action::Publish`] published.
     pub published: Option<u64>,
+    /// The copy an [`Action::Install`] installed.
+    pub installed: Option<crate::store::Installed>,
 }
 
 /// Why a member did not open.
@@ -2218,6 +2899,31 @@ impl Member {
         #[cfg(test)]
         if cfg.plant == Some(Plant::TermOneSlot) {
             store.plant_term_once();
+        }
+        #[cfg(test)]
+        {
+            use crate::store::CopyPlant;
+            let copy = match cfg.plant {
+                Some(Plant::PageHashUnchecked) => Some(CopyPlant::HashUnchecked),
+                Some(Plant::InstalledPartWay) => Some(CopyPlant::PartWay),
+                Some(Plant::LogKeptAcrossInstall) => Some(CopyPlant::LogKept),
+                Some(Plant::MarkerNotMoved) => Some(CopyPlant::MarkerKept),
+                Some(Plant::InstallUnrecorded) => Some(CopyPlant::Unrecorded),
+                Some(Plant::LogKeptByIndex) => Some(CopyPlant::KeptByIndex),
+                Some(Plant::CopyPagesKept) => Some(CopyPlant::PagesKept),
+                Some(Plant::KeptUnchecked) => Some(CopyPlant::KeptUnchecked),
+                Some(Plant::CopyUncapped) => Some(CopyPlant::Uncapped),
+                Some(Plant::RecordLeftOnFailure) => Some(CopyPlant::RecordLeft),
+                Some(Plant::InstallNumberShared) => Some(CopyPlant::NumberShared),
+                Some(Plant::OfferUnchecked) => Some(CopyPlant::OfferUnchecked),
+                Some(Plant::TableUnchecked) => Some(CopyPlant::TableUnchecked),
+                Some(Plant::DigestUnchecked) => Some(CopyPlant::DigestUnchecked),
+                Some(Plant::RowsComparedAgain) => Some(CopyPlant::RowsAgain),
+                _ => None,
+            };
+            if let Some(copy) = copy {
+                store.plant_copy(copy);
+            }
         }
         if store.server() != cfg.me {
             return Err(MemberError::Config("the store is another member's"));
@@ -2476,7 +3182,8 @@ impl Member {
                 } else {
                     self.store.publish(through)?
                 };
-                self.core.published_to(published);
+                let next = self.core.published_to(published);
+                self.queue.extend(next);
                 self.core.compacted(self.store.log_base());
                 done.published = Some(published);
             }
@@ -2488,6 +3195,110 @@ impl Member {
                 }
                 done.sent = Some(m);
             }
+            Action::OfferState {
+                to,
+                term,
+                start,
+                copy,
+                member_start,
+            } => {
+                if let Some(offered) = self.store.offer_state(to, copy, member_start)? {
+                    #[cfg(test)]
+                    if planted!(self.core, PinReleasedEarly) {
+                        self.store.release_pin_early(to);
+                    }
+                    done.sent = Some(Message {
+                        from: self.core.me(),
+                        to,
+                        term,
+                        start,
+                        body: Body::StateOffer {
+                            start: member_start,
+                            copy,
+                            at: Pos {
+                                index: offered.at.index,
+                                term: offered.at.term,
+                            },
+                            hash: offered.at.hash.0,
+                            format: crate::page::FORMAT_VERSION,
+                            trees: offered.trees,
+                            pages: offered.pages,
+                            digest: offered.digest.0,
+                        },
+                    });
+                }
+            }
+            Action::GiveState {
+                to,
+                term,
+                start,
+                copy,
+                want,
+            } => {
+                let bytes = self.core.cfg.batch_bytes;
+                if let Some(give) = self.store.give_state(to, copy, &want, bytes) {
+                    done.sent = Some(Message {
+                        from: self.core.me(),
+                        to,
+                        term,
+                        start,
+                        body: Body::StateGive { copy, give },
+                    });
+                }
+            }
+            Action::Unpin(to) => self.store.unpin(to),
+            Action::BeginCopy {
+                at,
+                hash,
+                trees,
+                pages,
+                digest,
+            } => {
+                let at = crate::pagefile::EntryId {
+                    index: at.index,
+                    term: at.term,
+                    hash: crate::page::Hash(hash),
+                };
+                let digest = crate::page::Hash(digest);
+                let begun = self.store.begin_state_copy(at, trees, pages, digest)?;
+                let next = self.core.copy_begun(begun);
+                self.queue.extend(next);
+            }
+            Action::WantState {
+                to,
+                term,
+                start,
+                copy,
+            } => {
+                if let Some(want) = self.store.state_want() {
+                    done.sent = Some(Message {
+                        from: self.core.me(),
+                        to,
+                        term,
+                        start,
+                        body: Body::StateWant { copy, want },
+                    });
+                }
+            }
+            Action::TakeState(give) => match self.store.take_state(&give)? {
+                Some((taken, complete)) => {
+                    let next = self.core.state_taken(taken.new > 0, complete);
+                    self.queue.extend(next);
+                }
+                None => self.core.copy_dropped(),
+            },
+            Action::Install => match self.store.install_state()? {
+                Some(installed) => {
+                    let rec = self.store.recovered()?;
+                    let next = self.core.installed(&rec);
+                    self.queue.extend(next);
+                    done.installed = Some(installed);
+                }
+                None => self.core.copy_dropped(),
+            },
+            Action::DropCopy => self.store.drop_state_copy(),
+            #[cfg(test)]
+            Action::ContinueCopy => self.store.continue_state_copy(),
             Action::SendAppend {
                 to,
                 term,
