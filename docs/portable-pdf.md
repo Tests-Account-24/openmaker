@@ -106,7 +106,11 @@ read.
   Before explicit settings, paper defaults to US Letter; layout orientation 0
   or 1 is portrait and 2 is landscape.
   Print Setup (42) restores supported common key `87` settings; opaque native
-  records remain unapplied. Scaling other than 100% is explicitly unsupported.
+  records remain unapplied. At a Page Setup scale other than 100% each page
+  is in layout points, the sheet divided by the scale, with the layout at its
+  own size, as FileMaker Pro writes it; Print's PDF keeps the sheet and
+  scales the content onto it ([Page Setup](page-setup.md),
+  [#954](https://github.com/OpenMaker-Dev/openmaker/issues/954)).
 - Top-level static text, ordinary text/number/date/time fields, merge
   fields, rectangles, [rounded rectangles](#rounded-frames), straight lines,
   plain ovals,
