@@ -1619,10 +1619,13 @@ value replaces at the commit, such as a modification account name or a
 replacing formula's result, even of the same text. A formula the commit
 does not evaluate, such as an auto-entry that does not replace its
 field's value, keeps that value. The refusal is conservative: it also
-covers a formula whose result has no styles, and, when the window holds
-a related record to delete (the pending computation then gives no
-answer), every styled cell of a field with an auto-entered value or a
-lookup. FileMaker is unmeasured for these reads before Commit. The step
+covers a formula whose result has no styles; a filled auto-entry that
+does not replace its value but whose formula reads a volatile input
+(`Random`, through a stored calculation); and, when the window holds a
+related record to delete or a new related row to create (the pending
+computation then gives no answer), every styled cell of a field with an
+auto-entered value or a lookup. FileMaker is unmeasured for these reads
+before Commit. The step
 returns 3 and leaves the field as it was for a
 style these rules refuse, for the stored text in other styles, and for
 styled text into a global, a related field or a non-Text field, a
