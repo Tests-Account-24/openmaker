@@ -1,18 +1,21 @@
 //! Bulk reads of a file's source (docs/authoring.md, "Bulk source"):
 //! `get_source` lists, a page at a time, the text of every script (as
 //! `get_script` gives it), every field's formulas (as Manage Database
-//! shows them), every custom function's body, and every layout's and
-//! layout object's formulas and button actions, and `search_source` finds
-//! a plain substring in them. Each call reads the schema, the script
-//! catalog, the layout catalog, the file's names and the custom functions
-//! over the service's reading connection (the custom functions with the
-//! names, once), and renders with what the single-object commands use:
-//! `step_text_fidelity` for a script's steps, indented as `get_script`'s
-//! `source`, and for a button's step, as `get_layout`'s action; the
-//! schema's formula text (`NativeProvider::database_schema_snapshot`) for
-//! fields; the printer of `om_data::calc_field::formula_text` for custom
-//! functions; and `calculation_text` for layout formulas
-//! ([`crate::layout_sources`]).
+//! shows them), every custom function's body, every layout's, layout
+//! object's and table view object's formulas and button actions, and the
+//! formulas of value lists and custom menus, and `search_source` finds a
+//! plain substring in them. Each call reads the schema, the script
+//! catalog, the layout catalog, the value list and custom menu catalogs,
+//! the file's names and the custom functions over the service's reading
+//! connection (the custom functions with the names, once), and renders
+//! with what the single-object commands use: `step_text_fidelity` for a
+//! script's steps, indented as `get_script`'s `source`, and for a button's
+//! step, as `get_layout`'s action; the schema's formula text
+//! (`NativeProvider::database_schema_snapshot`) for the field formulas
+//! Manage Database shows; the printer of `om_data::calc_field::formula_text`
+//! for custom functions and the other stored formulas
+//! ([`crate::layout_sources`], [`crate::catalog_sources`]), and
+//! `calculation_text` for one whose formatted stream does not decode.
 //!
 //! Output and memory are bounded. A response, as compact JSON, takes at
 //! most `max_bytes`, and a page ends at `limit` objects or matches. A text
@@ -41,7 +44,8 @@ use om_scripts::{Calculation, ScriptStep};
 use serde_json::{json, Value};
 
 use crate::api::{AuthorError, ErrorKind, SearchSourceParams, SourceKind, SourceParams};
-use crate::layout_sources::{self, Layouts, Stored};
+use crate::catalog_sources;
+use crate::layout_sources::{self, Holder, Item, Layouts, Source, Stored};
 use crate::refs::{self, reference};
 use crate::service::{Opened, ReadRetry, Service, SOURCE_FORMAT};
 
@@ -61,21 +65,31 @@ const NOT_SEARCHED_LISTED: usize = 20;
 /// printed from its formatted stream is searched in as text; a longer one
 /// is not searched, and said so.
 const MAX_SEARCHED_BYTES: usize = 16 << 20;
+/// The most bytes of a stored formula's formatted or Polish stream that
+/// are decoded, as a custom function's body is read
+/// (`om_data::meta::MAX_FUNCTION_BODY_BYTES`); FileMaker formulas are at
+/// most 30,000 characters. Each byte can decode into a token or node many
+/// times its size, so formulas are decoded one at a time, only to be
+/// checked and printed, and one past this is not read.
+const MAX_FORMULA_BYTES: usize = 1 << 20;
 
 /// The parts of an object's texts, in the order they are listed and
 /// searched: a script's `source`, a field's formulas (`options` stands for
-/// a field whose definition does not read), a custom function's `body`,
-/// and a layout's and its objects' formulas and button `action`
-/// (`objects` stands for a layout whose objects do not decode). A search
-/// cursor names a part by its name, so a part added to an object does not
-/// move the others.
-const PARTS: [&str; 21] = [
+/// a field whose definition does not read) and a value list's
+/// `calculation`, a custom function's `body`, a layout's and its objects'
+/// formulas and button `action` (`objects` and `table_view` stand for a
+/// layout whose objects, or table view's objects, do not decode), and a
+/// custom menu's formulas. A search cursor names a part by its name, so a
+/// part added to an object does not move the others.
+const PARTS: [&str; 27] = [
     "source",
     "calculation",
     "auto_enter",
     "validation",
     "validation_message",
     "options",
+    "storage_path",
+    "display_names",
     "body",
     "objects",
     "label",
@@ -91,6 +105,10 @@ const PARTS: [&str; 21] = [
     "calculated_icon",
     "web_address",
     "script_trigger",
+    "table_view",
+    "install_when",
+    "item_name",
+    "item_install_when",
 ];
 
 fn rank(part: &str) -> Option<usize> {
@@ -98,7 +116,8 @@ fn rank(part: &str) -> Option<usize> {
 }
 
 /// A part of an object: its place in [`PARTS`], and its index when the
-/// object has several (a conditional format's, an item's, a trigger's).
+/// object has several (a conditional format's, an item's, a trigger's, a
+/// menu item's).
 type PartId = (usize, Option<u64>);
 
 /// A part as a cursor and an error name it: `conditional_format.2`.
@@ -127,15 +146,18 @@ fn add_index(out: &mut Value, name: &str, index: Option<u64>) {
 }
 
 /// An object's place in a listing: scripts, then fields (by table, then
-/// field), then custom functions, then layouts, each by id; a layout's
-/// objects follow it, by key.
+/// field), then custom functions, then layouts, then value lists, then
+/// custom menus, each by id; a layout's objects follow it, by key, then
+/// its table view's objects, by key.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 enum Key {
     Script(u64),
     Field(u64, u64),
     CustomFunction(u64),
-    /// A layout, or with an object key, one of its objects.
-    Layout(u64, Option<u64>),
+    /// A layout, one of its objects or one of its table view's objects.
+    Layout(u64, Holder),
+    ValueList(u64),
+    CustomMenu(u64),
 }
 
 impl Key {
@@ -144,10 +166,15 @@ impl Key {
             Key::Script(id) => reference("script", id, file),
             Key::Field(table, field) => reference("field", format!("{table}.{field}"), file),
             Key::CustomFunction(id) => reference("custom_function", id, file),
-            Key::Layout(id, None) => reference("layout", id, file),
-            Key::Layout(id, Some(object)) => {
+            Key::Layout(id, Holder::Layout) => reference("layout", id, file),
+            Key::Layout(id, Holder::Object(object)) => {
                 reference("layout_object", format!("{id}.{object}"), file)
             }
+            Key::Layout(id, Holder::TableView(object)) => {
+                reference("table_view_object", format!("{id}.{object}"), file)
+            }
+            Key::ValueList(id) => reference("value_list", id, file),
+            Key::CustomMenu(id) => reference("custom_menu", id, file),
         }
     }
 
@@ -156,8 +183,11 @@ impl Key {
             Key::Script(_) => "script",
             Key::Field(..) => "field",
             Key::CustomFunction(_) => "custom_function",
-            Key::Layout(_, None) => "layout",
-            Key::Layout(_, Some(_)) => "layout_object",
+            Key::Layout(_, Holder::Layout) => "layout",
+            Key::Layout(_, Holder::Object(_)) => "layout_object",
+            Key::Layout(_, Holder::TableView(_)) => "table_view_object",
+            Key::ValueList(_) => "value_list",
+            Key::CustomMenu(_) => "custom_menu",
         }
     }
 
@@ -172,11 +202,17 @@ impl Key {
             Some("custom_function") => {
                 Ok(Key::CustomFunction(refs::custom_function_id(text, file)?))
             }
-            Some("layout") => Ok(Key::Layout(refs::layout_id(text, file)?, None)),
+            Some("layout") => Ok(Key::Layout(refs::layout_id(text, file)?, Holder::Layout)),
             Some("layout_object") => {
                 let (layout, object) = refs::layout_object_id(text, file)?;
-                Ok(Key::Layout(layout, Some(object)))
+                Ok(Key::Layout(layout, Holder::Object(object)))
             }
+            Some("table_view_object") => {
+                let (layout, object) = refs::table_view_object_id(text, file)?;
+                Ok(Key::Layout(layout, Holder::TableView(object)))
+            }
+            Some("value_list") => Ok(Key::ValueList(refs::value_list_id(text, file)?)),
+            Some("custom_menu") => Ok(Key::CustomMenu(refs::custom_menu_id(text, file)?)),
             _ => Err(bad_cursor(text)),
         }
     }
@@ -246,10 +282,11 @@ impl SearchCursor {
     }
 
     /// The longest cursor a search of `keys`, objects of `file`, can give:
-    /// only a layout's or an object's part has an index.
+    /// only a layout's, an object's or a custom menu's part has an index.
     fn longest(keys: &[Key], file: &str) -> String {
         let part = PARTS.iter().map(|p| p.len()).max().unwrap_or_default();
-        let index = match keys.iter().any(|key| matches!(key, Key::Layout(..))) {
+        let indexed = |key: &Key| matches!(key, Key::Layout(..) | Key::CustomMenu(_));
+        let index = match keys.iter().any(indexed) {
             true => format!(".{}", u64::MAX),
             false => String::new(),
         };
@@ -285,7 +322,8 @@ enum Body<'a> {
     Steps(&'a [ScriptStep]),
     /// A text the schema read: a field's formula.
     Text(&'a str),
-    /// A custom function's body or a layout formula.
+    /// A custom function's body, a layout formula or another formula a
+    /// catalog stores as it is.
     Formula(Formula<'a>),
     /// A button's step, as `get_layout`'s action text.
     Step(&'a ScriptStep),
@@ -293,9 +331,10 @@ enum Body<'a> {
 
 /// A formula printed with the file's names.
 enum Formula<'a> {
-    /// Its formatted stream, decoded.
-    Tokens(Vec<Token>),
-    /// A layout formula whose formatted stream does not decode, shown from
+    /// Its formatted stream, which decodes: decoded again to be printed,
+    /// so an object's formulas are never held decoded together.
+    Formatted(&'a [u8]),
+    /// A stored formula whose formatted stream does not decode, shown from
     /// its Polish stream as `calculation_text` shows it.
     Calc(&'a Calculation),
 }
@@ -306,7 +345,11 @@ impl Formula<'_> {
     /// long name repeated many times) is never built whole.
     fn print(&self, names: &dyn StepNames, out: &mut dyn fmt::Write) -> fmt::Result {
         match self {
-            Formula::Tokens(tokens) => print_body(tokens, names, out),
+            Formula::Formatted(bytes) => match om_formula::formatted::decode(bytes) {
+                Ok(tokens) => print_body(&tokens, names, out),
+                // It decoded when its part was made.
+                Err(_) => Ok(()),
+            },
             Formula::Calc(calc) => calculation_text_into(calc, names, out),
         }
     }
@@ -335,13 +378,14 @@ struct Object<'a> {
     key: Key,
     name: Option<&'a str>,
     /// What holds it, as a match names it: a field's `table`, a layout
-    /// object's `layout`, with its name.
+    /// object's or table view object's `layout`, with its name.
     holder: Option<(&'static str, &'a str)>,
     parts: Vec<Part<'a>>,
 }
 
-/// A field's formulas, in the order Manage Database's tabs show them.
-fn field_parts(field: &SchemaField) -> Vec<Part<'_>> {
+/// A field's formulas, in the order Manage Database's tabs show them,
+/// then `stored`, those of its storage options as stored.
+fn field_parts<'a>(field: &'a SchemaField, stored: &'a [Source]) -> Vec<Part<'a>> {
     let mut out = Vec::new();
     if field.kind == SchemaFieldKind::Calculation {
         out.push(match &field.calculation {
@@ -391,6 +435,7 @@ fn field_parts(field: &SchemaField) -> Vec<Part<'_>> {
         }),
         None => {}
     }
+    out.extend(stored.iter().map(stored_part));
     out
 }
 
@@ -628,11 +673,15 @@ struct Loaded {
     /// Where each script and field is: its place in the catalog, or its
     /// table's and its own in the schema.
     at: BTreeMap<Key, (usize, usize)>,
+    /// The formulas of each field's storage options that has any.
+    field_sources: BTreeMap<Key, Vec<Source>>,
     /// The occurrences' names, by id, each with its size in a JSON string
     /// (between the quotes), measured once.
     occurrences: BTreeMap<u64, (String, usize)>,
     functions: BTreeMap<u64, CustomFunctionEntry>,
     layouts: Layouts,
+    value_lists: BTreeMap<u64, Item>,
+    custom_menus: BTreeMap<u64, Item>,
     /// Every object with source, in listing order.
     keys: Vec<Key>,
 }
@@ -660,19 +709,21 @@ impl Loaded {
                 let (t, f) = self.at[&key];
                 let table = &schema.tables[t];
                 let field = &table.fields[f];
+                let stored = self.field_sources.get(&key).map_or(&[][..], Vec::as_slice);
                 Object {
                     key,
                     name: Some(&field.name),
                     holder: Some(("table", &table.name)),
-                    parts: field_parts(field),
+                    parts: field_parts(field, stored),
                 }
             }
             Key::CustomFunction(id) => {
                 let function = &self.functions[&id];
                 let body = match &function.formatted {
-                    Ok(formatted) => om_formula::formatted::decode(formatted)
-                        .map(|tokens| Body::Formula(Formula::Tokens(tokens)))
-                        .map_err(|_| "the body's stored text does not decode"),
+                    Ok(formatted) if om_formula::formatted::decode(formatted).is_ok() => {
+                        Ok(Body::Formula(Formula::Formatted(formatted)))
+                    }
+                    Ok(_) => Err("the body's stored text does not decode"),
                     Err(reason) => Err(*reason),
                 };
                 Object {
@@ -687,18 +738,17 @@ impl Loaded {
                     }],
                 }
             }
-            Key::Layout(layout, object) => {
-                let item = &self.layouts.items[&(layout, object)];
-                let mut parts: Vec<Part<'_>> = item.sources.iter().map(layout_part).collect();
-                parts.sort_by_key(Part::id);
+            Key::Layout(layout, holder) => {
+                let item = &self.layouts.items[&(layout, holder)];
                 let layout = self.layouts.names.get(&layout).map(String::as_str);
+                let held = holder != Holder::Layout;
                 Object {
-                    key,
-                    name: item.name.as_deref(),
-                    holder: object.and(layout).map(|name| ("layout", name)),
-                    parts,
+                    holder: layout.filter(|_| held).map(|name| ("layout", name)),
+                    ..item_object(key, item)
                 }
             }
+            Key::ValueList(id) => item_object(key, &self.value_lists[&id]),
+            Key::CustomMenu(id) => item_object(key, &self.custom_menus[&id]),
         }
     }
 
@@ -738,7 +788,7 @@ impl Loaded {
         &'s self,
         object: &'s Object<'_>,
     ) -> impl Iterator<Item = (usize, &'s (String, usize))> + 's {
-        let has_formulas = matches!(object.key, Key::Field(..) | Key::Layout(..));
+        let has_formulas = !matches!(object.key, Key::Script(_) | Key::CustomFunction(_));
         let parts = object.parts.iter().filter(move |_| has_formulas);
         parts.enumerate().filter_map(|(n, part)| {
             if matches!(part.body, Ok(Body::Step(_))) {
@@ -823,17 +873,17 @@ impl Loaded {
                 }
                 out
             }
-            Key::Layout(layout, None) => json!({
-                "kind": "layout",
+            Key::Layout(id, Holder::Layout) | Key::ValueList(id) | Key::CustomMenu(id) => json!({
+                "kind": object.key.kind(),
                 "ref": object.key.reference(file),
-                "id": layout,
+                "id": id,
                 "name": object.name,
                 "formulas": self.formulas(object),
             }),
-            Key::Layout(layout, Some(key)) => {
-                let item = &self.layouts.items[&(layout, Some(key))];
+            Key::Layout(layout, holder @ (Holder::Object(key) | Holder::TableView(key))) => {
+                let item = &self.layouts.items[&(layout, holder)];
                 json!({
-                    "kind": "layout_object",
+                    "kind": object.key.kind(),
                     "ref": object.key.reference(file),
                     "key": key,
                     "name": object.name,
@@ -849,34 +899,32 @@ impl Loaded {
     }
 }
 
-/// A layout formula's context occurrence.
+/// An object whose texts are `item`'s sources, in part order; held by
+/// nothing.
+fn item_object(key: Key, item: &Item) -> Object<'_> {
+    let mut parts: Vec<Part<'_>> = item.sources.iter().map(stored_part).collect();
+    parts.sort_by_key(Part::id);
+    Object {
+        key,
+        name: item.name.as_deref(),
+        holder: None,
+        parts,
+    }
+}
+
+/// A stored formula's context occurrence.
 fn context(calc: &Calculation) -> Option<u64> {
     let key = om_formula::Key(calc.context.clone()?);
     key.id().filter(|id| *id != 0)
 }
 
-/// A layout's or an object's `source` as a part: a formula from its
-/// formatted stream, else its Polish stream; a button's step.
-fn layout_part(source: &layout_sources::Source) -> Part<'_> {
+/// A stored `source` as a part: a formula from its formatted stream, else
+/// its Polish stream; a button's step.
+fn stored_part(source: &Source) -> Part<'_> {
     let (body, context) = match &source.stored {
         Err(reason) => (Err(*reason), None),
         Ok(Stored::Step(step)) => (Ok(Body::Step(step)), None),
-        Ok(Stored::Formula(calc)) => {
-            let tokens = calc
-                .formatted
-                .as_deref()
-                .and_then(|bytes| om_formula::formatted::decode(bytes).ok());
-            let polish = || {
-                let stream = calc.polish.as_deref()?;
-                om_formula::polish::decode(stream).ok()
-            };
-            let body = match tokens {
-                Some(tokens) => Ok(Body::Formula(Formula::Tokens(tokens))),
-                None if polish().is_some() => Ok(Body::Formula(Formula::Calc(calc))),
-                None => Err("the formula's text is not stored or does not decode"),
-            };
-            (body, context(calc))
-        }
+        Ok(Stored::Formula(calc)) => (formula_body(calc), context(calc)),
     };
     Part {
         name: source.part,
@@ -886,21 +934,41 @@ fn layout_part(source: &layout_sources::Source) -> Part<'_> {
     }
 }
 
+/// A stored formula as a part's body: from its formatted stream when that
+/// decodes, else from its Polish stream when that does. Each is decoded
+/// here only to be checked, and a formula with a stream past
+/// [`MAX_FORMULA_BYTES`] is not read.
+fn formula_body(calc: &Calculation) -> Result<Body<'_>, &'static str> {
+    let streams = [calc.formatted.as_deref(), calc.polish.as_deref()];
+    if streams
+        .iter()
+        .flatten()
+        .any(|s| s.len() > MAX_FORMULA_BYTES)
+    {
+        return Err("the formula's stored text passes 1 MiB, so it was not read");
+    }
+    let decodes = |bytes: &&[u8]| om_formula::formatted::decode(bytes).is_ok();
+    if let Some(formatted) = calc.formatted.as_deref().filter(decodes) {
+        return Ok(Body::Formula(Formula::Formatted(formatted)));
+    }
+    match calc.polish.as_deref().map(om_formula::polish::decode) {
+        Some(Ok(_)) => Ok(Body::Formula(Formula::Calc(calc))),
+        _ => Err("the formula's text is not stored or does not decode"),
+    }
+}
+
 /// Put `texts` into `item`, `object`'s skeleton.
 fn fill(item: &mut Value, object: &Object<'_>, texts: Texts) {
-    match object.key {
-        Key::Script(_) => {
-            item["steps_with_stored_options"] = json!(texts.extras);
-            item["steps_stored_whole"] = json!(texts.raw);
-        }
-        Key::Field(..) | Key::CustomFunction(_) | Key::Layout(..) => {}
+    if let Key::Script(_) = object.key {
+        item["steps_with_stored_options"] = json!(texts.extras);
+        item["steps_stored_whole"] = json!(texts.raw);
     }
     for (n, kept) in texts.parts.into_iter().enumerate() {
         let Some(kept) = kept else { continue };
         match object.key {
             Key::Script(_) => item["source"] = json!(kept.text),
-            Key::Field(..) | Key::Layout(..) => item["formulas"][n]["text"] = json!(kept.text),
             Key::CustomFunction(_) => item["body"] = json!(kept.text),
+            _ => item["formulas"][n]["text"] = json!(kept.text),
         }
     }
 }
@@ -1180,6 +1248,12 @@ struct Room {
     used: usize,
     listed: usize,
     stopped_by: Option<&'static str>,
+    /// Whether `used` keeps room for the page's own fields at their
+    /// largest, so a first match that does not fit whole beside them
+    /// waits to be sized once they are known; else it is cut or refused.
+    largest: bool,
+    /// A first match waits, so the page lists it alone.
+    waiting: bool,
 }
 
 /// One object's matches, found against a copy of the page so far.
@@ -1225,6 +1299,11 @@ impl Hits<'_> {
             self.room.stopped_by = Some("limit");
             return;
         }
+        if self.room.waiting {
+            let limit = self.room.limit == 1;
+            self.room.stopped_by = Some(if limit { "limit" } else { "max_bytes" });
+            return;
+        }
         let mut item = json!({
             "ref": self.reference,
             "kind": self.key.kind(),
@@ -1250,6 +1329,7 @@ impl Hits<'_> {
             .checked_sub(self.room.used + comma + skeleton)
         else {
             match first {
+                true if self.room.largest => self.wait(place),
                 true => {
                     self.error = Some(too_small(
                         self.room.max_bytes,
@@ -1270,6 +1350,9 @@ impl Hits<'_> {
             // The next page lists it whole.
             self.room.stopped_by = Some("max_bytes");
             return;
+        } else if self.room.largest {
+            self.wait(place);
+            return;
         } else if let Some(room) = room.checked_sub(column_cost) {
             let (text, from) = shrunk(view, start, end, column, room);
             (text, Some(from))
@@ -1288,6 +1371,12 @@ impl Hits<'_> {
         self.room.used += comma + json_len(&item);
         self.room.listed += 1;
         self.items.push(item);
+        self.last = Some((place, None));
+    }
+
+    /// The page's first match, at `place`, waits to be listed alone.
+    fn wait(&mut self, place: (Key, PartId, u64)) {
+        self.room.waiting = true;
         self.last = Some((place, None));
     }
 
@@ -1458,6 +1547,8 @@ fn kinds(include: &Option<Vec<SourceKind>>) -> Result<Vec<SourceKind>, AuthorErr
             SourceKind::FieldFormulas,
             SourceKind::CustomFunctions,
             SourceKind::Layouts,
+            SourceKind::ValueLists,
+            SourceKind::CustomMenus,
         ]),
         Some(kinds) if kinds.is_empty() => Err(AuthorError::new(
             ErrorKind::InvalidRequest,
@@ -1473,7 +1564,21 @@ fn kinds(include: &Option<Vec<SourceKind>>) -> Result<Vec<SourceKind>, AuthorErr
 }
 
 impl Service {
+    /// [`Self::read_sources`], with the value list catalog bounded on
+    /// every path that downloads it: the file's names read it too.
     fn load_sources(
+        &self,
+        opened: &mut Opened,
+        reused: bool,
+        include: &[SourceKind],
+    ) -> Result<(Loaded, Arc<CalcSchema>), ReadRetry> {
+        opened.bound_value_list_catalog(true);
+        let loaded = self.read_sources(opened, reused, include);
+        opened.bound_value_list_catalog(false);
+        loaded
+    }
+
+    fn read_sources(
         &self,
         opened: &mut Opened,
         reused: bool,
@@ -1481,16 +1586,15 @@ impl Service {
     ) -> Result<(Loaded, Arc<CalcSchema>), ReadRetry> {
         let wants = |kind| include.contains(&kind);
         // The schema first: reading it drops the names scripts and custom
-        // functions are shown with.
-        let schema = if wants(SourceKind::FieldFormulas) {
-            Some(
-                opened
-                    .database_schema_snapshot()
-                    .map_err(Self::read_error)?
-                    .schema,
-            )
+        // functions are shown with. Its field catalogs hold the formulas
+        // of the fields' storage options.
+        let (schema, field_catalogs) = if wants(SourceKind::FieldFormulas) {
+            let snapshot = opened
+                .database_schema_snapshot()
+                .map_err(Self::read_error)?;
+            (Some(snapshot.schema), snapshot.field_catalogs)
         } else {
-            None
+            (None, BTreeMap::new())
         };
         let scripts = if wants(SourceKind::Scripts) {
             Some(opened.script_definitions().map_err(Self::read_error)?)
@@ -1505,11 +1609,29 @@ impl Service {
         } else {
             None
         };
+        // Likewise the value lists' and custom menus' formulas.
+        let value_lists = if wants(SourceKind::ValueLists) {
+            let members = opened.value_list_members().map_err(Self::read_error)?;
+            Some(catalog_sources::value_lists(&members))
+        } else {
+            None
+        };
+        let custom_menus = if wants(SourceKind::CustomMenus) {
+            let members = opened.custom_menu_members().map_err(Self::read_error)?;
+            Some(catalog_sources::custom_menus(&members))
+        } else {
+            None
+        };
         // The names and custom functions may come from what this
         // connection read before: with no read above, ask the host, so its
         // changes arrive and a lost connection is found, before trusting
         // them.
-        if reused && schema.is_none() && scripts.is_none() && layouts.is_none() {
+        let read_none = schema.is_none()
+            && scripts.is_none()
+            && layouts.is_none()
+            && value_lists.is_none()
+            && custom_menus.is_none();
+        if reused && read_none {
             opened.probe_host().map_err(Self::read_error)?;
             if opened.take_host_changes() {
                 return Err(ReadRetry::Stale);
@@ -1547,11 +1669,21 @@ impl Service {
             }
         }
         let mut occurrences = BTreeMap::new();
+        let mut field_sources = BTreeMap::new();
         if let Some(schema) = &schema {
             for (t, table) in schema.tables.iter().enumerate() {
+                let catalog = field_catalogs.get(&table.id);
                 for (f, field) in table.fields.iter().enumerate() {
-                    if !field_parts(field).is_empty() {
-                        at.entry(Key::Field(table.id, field.id)).or_insert((t, f));
+                    let key = Key::Field(table.id, field.id);
+                    if at.contains_key(&key) {
+                        continue;
+                    }
+                    let stored = catalog_sources::field_sources(catalog, field);
+                    if !field_parts(field, &stored).is_empty() {
+                        at.insert(key, (t, f));
+                    }
+                    if !stored.is_empty() {
+                        field_sources.insert(key, stored);
                     }
                 }
             }
@@ -1565,9 +1697,18 @@ impl Service {
         for function in functions {
             by_id.entry(function.id).or_insert(function);
         }
+        drop(field_catalogs);
         let layouts = layouts.unwrap_or_default();
-        // Layout formulas' contexts, named without the schema.
-        let formulas = layouts.items.values().flat_map(|item| &item.sources);
+        let value_lists = value_lists.unwrap_or_default();
+        let custom_menus = custom_menus.unwrap_or_default();
+        // Stored formulas' contexts, named without the schema.
+        let items = layouts.items.values();
+        let items = items
+            .chain(value_lists.values())
+            .chain(custom_menus.values());
+        let formulas = items
+            .flat_map(|item| &item.sources)
+            .chain(field_sources.values().flatten());
         for source in formulas {
             if let Ok(Stored::Formula(calc)) = &source.stored {
                 if let Some(id) = context(calc).filter(|id| !occurrences.contains_key(id)) {
@@ -1580,6 +1721,8 @@ impl Service {
         let mut keys: Vec<Key> = at.keys().copied().collect();
         keys.extend(by_id.keys().map(|id| Key::CustomFunction(*id)));
         keys.extend(layouts.items.keys().map(|(l, o)| Key::Layout(*l, *o)));
+        keys.extend(value_lists.keys().map(|id| Key::ValueList(*id)));
+        keys.extend(custom_menus.keys().map(|id| Key::CustomMenu(*id)));
         keys.sort();
         let loaded = Loaded {
             file: self.file(),
@@ -1587,9 +1730,12 @@ impl Service {
             folders,
             schema,
             at,
+            field_sources,
             occurrences,
             functions: by_id,
             layouts,
+            value_lists,
+            custom_menus,
             keys,
         };
         Ok((loaded, names))
@@ -1621,6 +1767,9 @@ impl Service {
                 "custom_functions": count("custom_function"),
                 "layouts": count("layout"),
                 "layout_objects": count("layout_object"),
+                "table_view_objects": count("table_view_object"),
+                "value_lists": count("value_list"),
+                "custom_menus": count("custom_menu"),
             });
             let envelope = |listed: usize,
                             truncated: bool,
@@ -1651,15 +1800,32 @@ impl Service {
             if reserve > max_bytes {
                 return Err(too_small(max_bytes, reserve, "the page's own fields").into());
             }
+            // The page's own fields when it lists only `key`'s object, with
+            // `warnings` related-file warnings, none of which fit.
+            let alone = |key: &Key, warnings: usize| {
+                let more = keys.last() != Some(key);
+                let next = more.then(|| key.reference(&loaded.file));
+                let mut out = envelope(1, more, more.then_some("max_bytes"), next);
+                if warnings > 0 {
+                    out["related_file_warnings_omitted"] = json!(warnings);
+                }
+                out["bytes"] = json!(max_bytes);
+                json_len(&out)
+            };
             let start = after.map_or(0, |after| keys.partition_point(|k| *k <= after));
             let mut used = reserve;
             let mut items = Vec::new();
             let mut cut = Vec::new();
             let mut stopped_by = None;
             let mut last = None;
+            let mut listed_alone = false;
             for key in &keys[start..] {
                 if items.len() == limit {
                     stopped_by = Some("limit");
+                    break;
+                }
+                if listed_alone {
+                    stopped_by = Some("max_bytes");
                     break;
                 }
                 let object = loaded.object(*key);
@@ -1668,25 +1834,65 @@ impl Service {
                 let comma = usize::from(!first);
                 let skeleton = loaded.named_len(&object, json_len(&item));
                 let what = || format!("the summary of {}", key.reference(&loaded.file));
-                let Some(room) = max_bytes.checked_sub(used + comma + skeleton) else {
-                    if first {
-                        return Err(too_small(max_bytes, used + skeleton, &what()).into());
-                    }
+                // The room beside the page's own fields at their largest;
+                // none for a first object that does not fit there, whose
+                // texts are measured, then listed alone below.
+                let room = max_bytes.checked_sub(used + comma + skeleton);
+                if room.is_none() && !first {
                     stopped_by = Some("max_bytes");
                     break;
-                };
-                loaded.name_contexts(&object, &mut item);
+                }
+                // A first object that cannot fit even listed alone is
+                // refused before its texts are rendered.
+                if room.is_none() {
+                    let needs = alone(key, opened.related_file_warnings().len()) + skeleton;
+                    if needs > max_bytes {
+                        return Err(too_small(max_bytes, needs, &what()).into());
+                    }
+                }
                 let texts = Service::render_with_names(opened, &mut names, |recording| {
-                    render(&object, recording, room, !first)
+                    render(&object, recording, room.unwrap_or(0), !first)
                 })?;
+                let room = match room {
+                    Some(room) if !texts.cut() => room,
+                    _ if !first => {
+                        stopped_by = Some("max_bytes");
+                        break;
+                    }
+                    // Listed alone, beside the page's own fields at their
+                    // size for it: rendering opened the files its texts
+                    // name, so the warnings are all known.
+                    _ => {
+                        used = alone(key, opened.related_file_warnings().len());
+                        listed_alone = true;
+                        let needs = used + skeleton;
+                        max_bytes
+                            .checked_sub(needs)
+                            .ok_or_else(|| too_small(max_bytes, needs, &what()))?
+                    }
+                };
+                // Named once its summary fits, so a page does not copy
+                // names it cannot list.
+                loaded.name_contexts(&object, &mut item);
+                // Listed alone, its texts may fit whole in the room left;
+                // else they are cut, sized by the measured render.
+                let texts = if listed_alone && texts.cut() {
+                    let whole = Service::render_with_names(opened, &mut names, |recording| {
+                        render(&object, recording, room, true)
+                    })?;
+                    if whole.cut() {
+                        texts
+                    } else {
+                        whole
+                    }
+                } else {
+                    texts
+                };
                 let texts = if !texts.cut() {
                     texts
-                } else if !first {
-                    stopped_by = Some("max_bytes");
-                    break;
                 } else {
-                    // Listed alone, its texts cut to fit with what names
-                    // the cut: room for each text's entry at its largest.
+                    // Its texts cut to fit with what names the cut: room
+                    // for each text's entry at its largest.
                     let reference = key.reference(&loaded.file);
                     let entries: Vec<Value> = object
                         .parts
@@ -1816,6 +2022,8 @@ impl Service {
                 used: reserve,
                 listed: 0,
                 stopped_by: None,
+                largest: true,
+                waiting: false,
             };
             let mut matches = Vec::new();
             let mut total = 0;
@@ -1856,6 +2064,48 @@ impl Service {
                     }
                 }
             }
+            let stopped_by = room.stopped_by;
+            let next_cursor = last
+                .filter(|_| stopped_by.is_some())
+                .map(|cursor| cursor.format(&loaded.file));
+            // A first match that waits is listed alone, beside the page's
+            // own fields at their size for it: the scan has counted them
+            // and opened the files the texts name, so the warnings are
+            // all known.
+            if let Some(cursor) = last.filter(|_| room.waiting) {
+                let mut alone = envelope(
+                    1,
+                    total,
+                    objects_matched,
+                    not_searched_total,
+                    stopped_by.is_some(),
+                    stopped_by,
+                    next_cursor.clone(),
+                );
+                let warnings = opened.related_file_warnings().len();
+                if warnings > 0 {
+                    alone["related_file_warnings_omitted"] = json!(warnings);
+                }
+                alone["bytes"] = json!(max_bytes);
+                let page = Room {
+                    max_bytes,
+                    limit: 1,
+                    used: json_len(&alone),
+                    listed: 0,
+                    stopped_by: None,
+                    largest: false,
+                    waiting: false,
+                };
+                let object = loaded.object(cursor.at.0);
+                let hits = Service::render_with_names(opened, &mut names, |recording| {
+                    search_object(&object, recording, &needle, after, page, &loaded.file)
+                })?;
+                if let Some(error) = hits.error {
+                    return Err(error.into());
+                }
+                matches = hits.items;
+                room.used = hits.room.used;
+            }
             let mut listed = Vec::new();
             for entry in not_searched {
                 let needs = json_len(&entry) + usize::from(!listed.is_empty());
@@ -1864,10 +2114,6 @@ impl Service {
                     listed.push(entry);
                 }
             }
-            let stopped_by = room.stopped_by;
-            let next_cursor = last
-                .filter(|_| stopped_by.is_some())
-                .map(|cursor| cursor.format(&loaded.file));
             let mut out = envelope(
                 matches.len(),
                 total,
