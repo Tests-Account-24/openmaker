@@ -11,7 +11,8 @@
 //! from the transaction itself. Related sets and finds stay the host's,
 //! and the working set of the host's records never takes the held cells.
 
-use std::cell::RefCell;
+use std::cell::{RefCell, RefMut};
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use om_data::calc::eval::{Pending, StoredContainer};
@@ -21,7 +22,7 @@ use om_data::host::{stored_value, CalcSchema, CalcSource, FieldClass, RecordValu
 use om_hbam::RidList;
 
 use super::{cell_key, RecordCache};
-use crate::transaction::HeldEdits;
+use crate::transaction::{HeldEdits, HeldIds};
 use crate::NativeProvider;
 
 /// `held`'s cells of record `key` over its values `row`, in the formats
@@ -61,16 +62,27 @@ pub(super) fn apply(
     }
 }
 
-/// A page and a script both see the new records the window can read,
-/// including imports and records held by a related file.
-pub(super) fn new_ids(provider: &NativeProvider, table: u64) -> RidList {
-    let created = provider.with_held(table, RidList::new());
-    provider.with_routed_held(table, created)
+/// SQL intersects index candidates with this list, so a deletion
+/// excludes the record from both scans and indexed queries. A previous
+/// page may already have applied the changes to this table.
+pub(super) fn overlay_ids(ids: &mut Arc<[u64]>, changes: &HeldIds) {
+    if changes
+        .deleted
+        .iter()
+        .any(|id| ids.binary_search(&id).is_ok())
+    {
+        *ids = ids
+            .iter()
+            .copied()
+            .filter(|id| !changes.deleted.contains(*id))
+            .collect();
+    }
+    include_ids(ids, changes.created.iter());
 }
 
 /// Keep the id order of the host's record and index lists. Reuse a
 /// page's shared list when it already includes all the new records.
-pub(super) fn include_ids(found: &mut Arc<[u64]>, extra: impl Iterator<Item = u64>) {
+fn include_ids(found: &mut Arc<[u64]>, extra: impl Iterator<Item = u64>) {
     let mut ids: Vec<_> = extra
         .filter(|id| found.binary_search(id).is_err())
         .collect();
@@ -90,7 +102,7 @@ pub(super) fn include_edited(
     schema: &CalcSchema,
     table: u64,
     field: u64,
-    created: Option<&RidList>,
+    created: &RidList,
     found: &mut Option<Arc<[u64]>>,
 ) {
     let Some(found) = found else {
@@ -102,14 +114,12 @@ pub(super) fn include_edited(
         .map_or(1, |def| def.repetitions);
     let cells: Vec<u64> = (1..=reps).filter_map(|rep| cell_key(field, rep)).collect();
     let edits = held.editing(table, &cells);
-    include_ids(
-        found,
-        edits.chain(created.into_iter().flat_map(RidList::iter)),
-    );
+    include_ids(found, edits.chain(created.iter()));
 }
 
 /// A record page reads edits over saved values ([`apply`]) and new
-/// records of its table directly from the transaction, once per page.
+/// records directly from the transaction, once per page. Each table
+/// the page queries gets its own adjusted record list.
 /// An index lookup includes both kinds of record for SQL to recheck.
 /// Every other read is `inner`'s, related sets and their match keys
 /// included, as in the calculation data a window asks for. `inner` keeps
@@ -117,8 +127,8 @@ pub(super) fn include_edited(
 /// set.
 pub(super) struct HeldSource<'a> {
     provider: &'a NativeProvider,
-    table: u64,
-    created: RidList,
+    changes: RefCell<BTreeMap<u64, HeldIds>>,
+    tables: RefCell<BTreeMap<u64, Arc<[u64]>>>,
     inner: &'a dyn CalcSource,
     held: HeldEdits<'a>,
     schema: &'a CalcSchema,
@@ -130,31 +140,34 @@ impl<'a> HeldSource<'a> {
     pub(super) fn for_page(
         inner: &'a dyn CalcSource,
         provider: &'a NativeProvider,
-        table: u64,
         schema: &'a CalcSchema,
         today: Date,
     ) -> Option<Self> {
-        let held = provider.held_edits();
-        // The same additions as found_ids, even when the new records
-        // are outside this page. Read their values only on demand.
-        let created = new_ids(provider, table);
-        if held.is_empty() && created.is_empty() {
+        if !provider.has_held_records() {
             return None;
         }
         Some(Self {
             inner,
             provider,
-            table,
-            created,
-            held,
+            changes: RefCell::default(),
+            tables: RefCell::default(),
+            held: provider.held_edits(),
             schema,
             today,
             rows: RefCell::default(),
         })
     }
 
+    fn changes(&self, table: u64) -> RefMut<'_, HeldIds> {
+        RefMut::map(self.changes.borrow_mut(), |tables| {
+            tables
+                .entry(table)
+                .or_insert_with(|| self.provider.held_ids(table))
+        })
+    }
+
     fn created(&self, table: u64, record: u64) -> bool {
-        table == self.table && self.created.contains(record)
+        self.changes(table).created.contains(record)
     }
 }
 
@@ -181,7 +194,13 @@ impl CalcSource for HeldSource<'_> {
     }
 
     fn records(&self, table: u64) -> Result<Arc<[u64]>, CalcError> {
-        self.inner.records(table)
+        if let Some(ids) = self.tables.borrow().get(&table) {
+            return Ok(Arc::clone(ids));
+        }
+        let mut ids = self.inner.records(table)?;
+        overlay_ids(&mut ids, &self.changes(table));
+        self.tables.borrow_mut().insert(table, Arc::clone(&ids));
+        Ok(ids)
     }
 
     fn globals(&self, table: u64) -> Result<Arc<RecordValues>, CalcError> {
@@ -270,21 +289,28 @@ impl CalcSource for HeldSource<'_> {
     }
 
     fn prefetch(&self, table: u64, ids: &[u64]) -> Result<(), CalcError> {
-        if table != self.table || self.created.is_empty() {
+        let changes = self.changes(table);
+        if changes.created.is_empty() {
             return self.inner.prefetch(table, ids);
         }
         let stored: Vec<_> = ids
             .iter()
             .copied()
-            .filter(|id| !self.created.contains(*id))
+            .filter(|id| !changes.created.contains(*id))
             .collect();
         self.inner.prefetch(table, &stored)
     }
 
     fn lookup(&self, table: u64, field: u64, text: &str) -> Result<Option<Arc<[u64]>>, CalcError> {
         let mut found = self.inner.lookup(table, field, text)?;
-        let created = (table == self.table).then_some(&self.created);
-        include_edited(&self.held, self.schema, table, field, created, &mut found);
+        include_edited(
+            &self.held,
+            self.schema,
+            table,
+            field,
+            &self.changes(table).created,
+            &mut found,
+        );
         Ok(found)
     }
 
