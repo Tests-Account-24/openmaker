@@ -1445,8 +1445,17 @@ fn a_damaged_root_page_falls_back_wherever_the_older_checkpoint_has_an_earlier_c
 /// the log replayed from it and every file equal; A's root, which both
 /// kept checkpoints name, is refused, as after two clean stops: a page
 /// older than the window has one copy, which is what a backup is for.
+///
+/// And with two starts in a row killed during C's import (round 4, P1-1):
+/// run 3 opens, discards and checkpoints, and is killed during C's import
+/// again; run 4 opens, discards, checkpoints, and is killed. Each such open
+/// moves the window, so the older kept checkpoint is now run 3's, which
+/// names B's root too: B, published in the first killed run, has no
+/// fallback any more and its root damaged is refused, as A's is; the
+/// store's own tree still falls back.
 #[test]
-fn an_open_that_discarded_an_import_keeps_a_fallback_for_what_was_written_since_the_stop() {
+fn an_open_that_discarded_an_import_keeps_a_fallback_for_what_was_written_since_the_checkpoint_before_its_own(
+) {
     use om_store::apply::TreeId;
     let try_open = |sim: &Sim| {
         StoreFolder::open_with(Arc::new(sim.fs()), &sim.random(), unhurried())
@@ -1466,7 +1475,10 @@ fn an_open_that_discarded_an_import_keeps_a_fallback_for_what_was_written_since_
         folder.hold("C.fmp12", Cursor::new(&c)).unwrap();
         sim.steps() - at
     };
-    for damaged in ["the store's tree", "B, imported by the killed run", "A"] {
+    let cases = [1, 2].into_iter().flat_map(|kills| {
+        ["the store's tree", "B, imported by the killed run", "A"].map(|damaged| (kills, damaged))
+    });
+    for (kills, damaged) in cases {
         let sim = Sim::new(43);
         let folder = try_open(&sim).unwrap();
         assert!(folder.hold("A.fmp12", Cursor::new(&a)).unwrap().imported);
@@ -1479,31 +1491,51 @@ fn an_open_that_discarded_an_import_keeps_a_fallback_for_what_was_written_since_
         assert!(folder.hold("C.fmp12", Cursor::new(&c)).is_err());
         drop(folder);
         sim.restart();
-        let folder = try_open(&sim).unwrap();
+        let mut folder = try_open(&sim).unwrap();
         assert!(folder.opened.discarded.is_some());
         assert_eq!(folder.compacted.checkpoints, 1);
+        if kills == 2 {
+            // The second start killed during C's import: it holds A and B,
+            // neither imported again, and is cut 30 % into C's.
+            for (name, bytes) in [("A.fmp12", &a), ("B.fmp12", &b)] {
+                assert!(!folder.hold(name, Cursor::new(bytes)).unwrap().imported);
+            }
+            sim.place(sim.steps() + steps * 3 / 10, Fault::Crash);
+            assert!(folder.hold("C.fmp12", Cursor::new(&c)).is_err());
+            drop(folder);
+            sim.restart();
+            folder = try_open(&sim).unwrap();
+            assert!(folder.opened.discarded.is_some());
+            assert_eq!(folder.compacted.checkpoints, 1);
+        }
+        let damaged = match (kills, damaged) {
+            // After two such starts both kept checkpoints name B's root.
+            (2, "B, imported by the killed run") => "B, after two killed runs",
+            (_, damaged) => damaged,
+        };
         let kept = folder.kept_apart();
         let tree = match damaged {
             "the store's tree" => TreeId::Store,
             "A" => TreeId::File(folder.files()[0].1),
             _ => TreeId::File(folder.files()[1].1),
         };
+        let refused = matches!(damaged, "A" | "B, after two killed runs");
         let page = folder.view().root(tree).unwrap().page;
         drop(folder);
         sim.restart();
         let at = page * om_store::page::PAGE_SIZE as u64;
         sim.damage(om_store::pagefile::FILE, at + 100, 8).unwrap();
         let opened = try_open(&sim);
-        if damaged == "A" {
+        if refused {
             let said = opened.map(drop).unwrap_err().to_string();
             assert!(said.contains("no checkpoint in it can be used"), "{said}");
-            eprintln!("{damaged}: page {page} damaged, kept {kept:?}: refused");
+            eprintln!("{kills} kill(s), {damaged}: page {page} damaged, kept {kept:?}: refused");
             continue;
         }
         let folder = opened.unwrap();
         eprintln!(
-            "{damaged}: page {page} damaged, kept {kept:?}; opened on the checkpoint of entry {}, \
-             {} entries replayed",
+            "{kills} kill(s), {damaged}: page {page} damaged, kept {kept:?}; opened on the \
+             checkpoint of entry {}, {} entries replayed",
             folder.opened.checkpoint.entry.index, folder.opened.replayed
         );
         assert_eq!(folder.opened.checkpoint.entry.index, kept[1], "{damaged}");

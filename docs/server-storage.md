@@ -6309,8 +6309,9 @@ commit's error, not 0.
   during a run the older kept checkpoint is the stop's before last, and a
   file imported in the run before the last clean stop, or in a first
   run, keeps the fallback of its root page through the next run, killed
-  or not, until that run's clean stop; after two clean stops with no
-  import between them, a file imported before both has none
+  or not, until that run's clean stop; after two clean stops, whatever
+  was imported between them, a file imported before the first has none:
+  what decides is two checkpoints taken since its root page was written
   (`engine::store::folder::tests::a_damaged_root_page_falls_back_wherever_the_older_checkpoint_has_an_earlier_copy`:
   the histories of round 3's review, each ending as before round 1,
   `198862c4a`). The open that discards a killed import's group is the one
@@ -6319,8 +6320,18 @@ commit's error, not 0.
   before the killed run has no earlier copy left, where before round 1,
   which took no checkpoint at an open and whose log grew with every kill
   for it, the checkpoint before that stop kept one. What that open still
-  covers is the store's own tree and every file published since that stop
-  (`an_open_that_discarded_an_import_keeps_a_fallback_for_what_was_written_since_the_stop`).
+  covers is the store's own tree and every root page written since the
+  checkpoint before its own. After one killed start that is every file
+  published since the clean stop before it. Every further start killed
+  during an import moves the window again, since its open takes a
+  checkpoint too: after two such starts in a row, a file published in the
+  first of them, before its import was cut, is named by both kept
+  checkpoints and has no fallback either, where before round 1 it had
+  (`an_open_that_discarded_an_import_keeps_a_fallback_for_what_was_written_since_the_checkpoint_before_its_own`,
+  with one such start and with two; review of #1872, round 4). That is
+  what bounding the log across kills costs: the log from an older
+  checkpoint is what a fallback replays, and a log that does not grow
+  with the kills cannot reach back past them.
   Round 2 took a checkpoint at every open, which made the last stop's the
   older kept checkpoint: from a run's first open on, both named every
   file's root page, and only the store's own tree kept a fallback (review
