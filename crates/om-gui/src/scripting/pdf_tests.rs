@@ -6222,9 +6222,11 @@ fn container_fields_print_pictures_by_graphic_format_and_files_by_name() {
         fn container(
             &mut self,
             object: &LayoutObject,
-            _: ContentContext,
+            context: ContentContext,
         ) -> Result<Option<Arc<StoredContainer>>, ReportError> {
             let (name, kind, data) = match object.id {
+                // The turned picture is on the first page only.
+                44 if context.page > 0 => return Ok(None),
                 // 40 x 20: red and blue halves, top left marked green.
                 40 | 44 => {
                     let mut png = std::io::Cursor::new(Vec::new());
@@ -6338,7 +6340,8 @@ fn container_fields_print_pictures_by_graphic_format_and_files_by_name() {
     ]);
     layout.objects.root = layout.objects.objects.iter().map(|o| o.id).collect();
     let paper = om_layout::pagination::PageSize::for_layout(layout).unwrap();
-    let report = crate::report::render_pdf_with(layout, 1, paper, &[], &mut Containers).unwrap();
+    let report =
+        crate::report::render_pdf_with(layout, 1, paper.clone(), &[], &mut Containers).unwrap();
     let page = crate::report::prepare_page(
         layout,
         &report.plan,
@@ -6416,12 +6419,22 @@ fn container_fields_print_pictures_by_graphic_format_and_files_by_name() {
     };
     assert_eq!(images(&report.bytes), 2);
 
-    // Past the container budget (here one of the two 40 x 20 pictures, then
-    // none) the cache lets the older picture go and the document embeds it
-    // once its page is written: the cache keeps no more than the budget,
-    // and the page prints both pictures as before
+    // Three pages, the second and third showing the upright picture only.
+    // Within the container budget (both 40 x 20 pictures) the document is
+    // the unbounded one, byte for byte. Past it (one picture, then none) the
+    // cache lets a picture go and the document embeds it once its page is
+    // written, freeing its samples; the upright picture decoded again for
+    // the later pages uses the image already written. The cache keeps no
+    // more than the budget, and every page prints as before
     // ([#930](https://github.com/OpenMaker-Dev/openmaker/issues/930)).
-    for budget in [40 * 20 * 4, 0] {
+    let mut paper = paper;
+    // The header, one 140-point body and the footer: a record a page.
+    paper.height = paper.margins.top + paper.margins.bottom + 300.0;
+    let report = crate::report::render_pdf_with(layout, 3, paper, &[], &mut Containers).unwrap();
+    assert_eq!(report.plan.pages.len(), 3);
+    assert_eq!(images(&report.bytes), 2);
+    let picture = 40 * 20 * 4;
+    for budget in [2 * picture, picture, 0] {
         let pictures = Pictures::with_container_budget(budget);
         let bounded = crate::report::render_planned(
             layout,
@@ -6432,9 +6445,17 @@ fn container_fields_print_pictures_by_graphic_format_and_files_by_name() {
             &pictures,
         )
         .unwrap();
-        assert_eq!(pictures.container_bytes(), budget);
-        assert_eq!(images(&bounded.bytes), 2);
-        assert!(self::raster(&bounded.bytes, 0) == raster, "{budget}");
+        assert_eq!(pictures.container_bytes(), budget, "{budget}");
+        // After each page the writer holds no samples the cache let go.
+        assert_eq!(pictures.writer_only(), [0; 3], "{budget}");
+        assert_eq!(images(&bounded.bytes), 2, "{budget}");
+        if budget == 2 * picture {
+            assert!(bounded.bytes == report.bytes);
+        }
+        for page in 0..3 {
+            let expected = self::raster(&report.bytes, page);
+            assert!(self::raster(&bounded.bytes, page) == expected, "{budget}");
+        }
     }
 }
 

@@ -1739,6 +1739,9 @@ pub(crate) struct Picture {
     pub opaque: bool,
     /// Preview's upload of these samples, released with the picture.
     pub texture: OnceLock<egui::TextureHandle>,
+    /// A container picture's key: pictures with the same key have the same
+    /// samples, so a document embeds them once ([`image_index`]).
+    container: Option<ContainerKey>,
 }
 impl std::fmt::Debug for Picture {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -1779,7 +1782,7 @@ fn decode_container_picture(
     size: (f64, f64),
     print_scale: f64,
     clockwise: bool,
-) -> ContainerPicture {
+) -> Option<(Picture, [f64; 4])> {
     use image::{DynamicImage, ImageDecoder, ImageFormat, ImageReader};
     let decoded = std::panic::catch_unwind(|| {
         let mut reader = ImageReader::new(std::io::Cursor::new(data))
@@ -1846,7 +1849,7 @@ fn decode_container_picture(
     let (width, height) = rgba.dimensions();
     let rgba = rgba.into_raw();
     Some((
-        Arc::new(Picture {
+        Picture {
             width,
             height,
             opaque: rgba
@@ -1856,7 +1859,8 @@ fn decode_container_picture(
                 .all(|pixel| pixel[3] == u8::MAX),
             rgba,
             texture: OnceLock::new(),
-        }),
+            container: None,
+        },
         placed,
     ))
 }
@@ -2148,9 +2152,10 @@ type ContainerPicture = Option<(Arc<Picture>, [f64; 4])>;
 type IconKey = (u64, Option<[u8; 4]>, u32);
 impl std::fmt::Debug for Pictures {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let containers = self.1.borrow();
         f.debug_set()
             .entries(self.0.borrow().keys())
-            .entries(self.1.borrow().shown.keys())
+            .entries(containers.shown.keys().chain(&containers.failed))
             .entries(self.2.borrow().keys())
             .finish()
     }
@@ -2160,21 +2165,36 @@ impl std::fmt::Debug for Pictures {
 /// ([`ContainerCache`]).
 const CONTAINER_BUDGET: usize = 512 << 20;
 
+/// The undecodable container data a [`ContainerCache`] remembers, so that
+/// data repeated on every page is not decoded again each time. Such an
+/// entry holds no samples, so the budget alone would keep every one.
+const KEPT_FAILURES: usize = 64;
+
 /// Container pictures decoded for one owner. Past `budget` bytes of
 /// samples the least recently used go first, and a picture larger than the
 /// budget is shown but not kept. A document embeds a picture that has gone
-/// once its page is written ([`render_planned`]), so it keeps about the
-/// budget however many pictures it prints, and at any Page Setup scale,
-/// which multiplies what each one holds ([`decode_container_picture`]).
+/// once its page is written, and a later page that shows it again uses that
+/// image ([`render_planned`]), so it keeps about the budget however many
+/// pictures it prints, and at any Page Setup scale, which multiplies what
+/// each one holds ([`decode_container_picture`]).
 struct ContainerCache {
-    /// Each picture and its last use.
-    shown: BTreeMap<ContainerKey, (ContainerPicture, u64)>,
+    /// Each picture, where it goes in its frame, and its last use.
+    shown: BTreeMap<ContainerKey, (Arc<Picture>, [f64; 4], u64)>,
     /// The keys by last use, least recent first.
     order: BTreeMap<u64, ContainerKey>,
+    /// Data that did not decode, the latest last, at most
+    /// [`KEPT_FAILURES`].
+    failed: std::collections::VecDeque<ContainerKey>,
+    /// The pictures let go or not kept since [`ContainerCache::take_gone`].
+    gone: Vec<ContainerKey>,
     uses: u64,
     /// The samples `shown` holds, in bytes.
     held: usize,
     budget: usize,
+    /// After each page a document wrote with this cache, the samples only
+    /// its writer still held, in bytes ([`render_planned`]).
+    #[cfg(test)]
+    writer_only: Vec<usize>,
 }
 
 impl Default for ContainerCache {
@@ -2188,52 +2208,71 @@ impl ContainerCache {
         ContainerCache {
             shown: BTreeMap::new(),
             order: BTreeMap::new(),
+            failed: Default::default(),
+            gone: Vec::new(),
             uses: 0,
             held: 0,
             budget,
+            #[cfg(test)]
+            writer_only: Vec::new(),
         }
     }
 
-    fn bytes(shown: &ContainerPicture) -> usize {
-        shown.as_ref().map_or(0, |(picture, _)| picture.rgba.len())
+    /// What is kept for `key`, its picture now the most recently used.
+    fn get(&mut self, key: &ContainerKey) -> Option<ContainerPicture> {
+        if let Some((picture, placed, used)) = self.shown.get_mut(key) {
+            self.order.remove(used);
+            self.uses += 1;
+            *used = self.uses;
+            self.order.insert(self.uses, *key);
+            return Some(Some((picture.clone(), *placed)));
+        }
+        self.failed.contains(key).then_some(None)
     }
 
-    /// The picture kept for `key`, now the most recently used.
-    fn get(&mut self, key: &ContainerKey) -> Option<&ContainerPicture> {
-        let (shown, used) = self.shown.get_mut(key)?;
-        self.order.remove(used);
-        self.uses += 1;
-        *used = self.uses;
-        self.order.insert(self.uses, *key);
-        Some(shown)
-    }
-
-    fn insert(&mut self, key: ContainerKey, shown: ContainerPicture) {
-        if let Some((old, used)) = self.shown.remove(&key) {
+    fn insert(&mut self, key: ContainerKey, shown: &ContainerPicture) {
+        let Some((picture, placed)) = shown else {
+            if self.failed.len() == KEPT_FAILURES {
+                self.failed.pop_front();
+            }
+            self.failed.push_back(key);
+            return;
+        };
+        if let Some((old, _, used)) = self.shown.remove(&key) {
             self.order.remove(&used);
-            self.held -= Self::bytes(&old);
+            self.held -= old.rgba.len();
         }
-        let bytes = Self::bytes(&shown);
+        let bytes = picture.rgba.len();
         if bytes > self.budget {
+            self.gone.push(key);
             return;
         }
         while self.held + bytes > self.budget {
             let Some((_, oldest)) = self.order.pop_first() else {
                 break;
             };
-            if let Some((gone, _)) = self.shown.remove(&oldest) {
-                self.held -= Self::bytes(&gone);
+            if let Some((gone, ..)) = self.shown.remove(&oldest) {
+                self.held -= gone.rgba.len();
+                self.gone.push(oldest);
             }
         }
         self.uses += 1;
         self.order.insert(self.uses, key);
         self.held += bytes;
-        self.shown.insert(key, (shown, self.uses));
+        self.shown
+            .insert(key, (picture.clone(), *placed, self.uses));
+    }
+
+    /// The keys of the pictures let go or not kept since last asked.
+    fn take_gone(&mut self) -> Vec<ContainerKey> {
+        std::mem::take(&mut self.gone)
     }
 
     fn clear(&mut self) {
         self.shown.clear();
         self.order.clear();
+        self.failed.clear();
+        self.gone.clear();
         self.held = 0;
     }
 }
@@ -2393,8 +2432,15 @@ impl Pictures {
         cache
             .shown
             .values()
-            .map(|(shown, _)| ContainerCache::bytes(shown))
+            .map(|(shown, ..)| shown.rgba.len())
             .sum()
+    }
+
+    /// After each page a document wrote with these pictures, the samples
+    /// only its writer still held, in bytes.
+    #[cfg(test)]
+    pub(crate) fn writer_only(&self) -> Vec<usize> {
+        self.1.borrow().writer_only.clone()
     }
 
     /// The scale pictures are sampled for on a page printed at `scale`
@@ -2503,10 +2549,21 @@ impl Pictures {
             clockwise,
         );
         if let Some(shown) = self.1.borrow_mut().get(&key) {
-            return Some(shown.clone());
+            return Some(shown);
         }
-        let shown = decode_container_picture(bytes, format, size, print_scale, clockwise);
-        self.1.borrow_mut().insert(key, shown.clone());
+        let shown = decode_container_picture(bytes, format, size, print_scale, clockwise).map(
+            |(picture, placed)| {
+                let container = Some(key);
+                (
+                    Arc::new(Picture {
+                        container,
+                        ..picture
+                    }),
+                    placed,
+                )
+            },
+        );
+        self.1.borrow_mut().insert(key, &shown);
         Some(shown)
     }
 
@@ -6078,11 +6135,14 @@ const FILE_GLYPH: [&[(f64, f64)]; 2] = [
 ];
 
 /// A picture's resource index in the document: each distinct picture is
-/// embedded once, however many objects and pages show it.
+/// embedded once, however many objects and pages show it, also a container
+/// picture decoded again after its cache let it go ([`ContainerCache`]).
 fn image_index(images: &mut Vec<Arc<Picture>>, picture: &Arc<Picture>) -> usize {
     images
         .iter()
-        .position(|p| Arc::ptr_eq(p, picture))
+        .position(|p| {
+            Arc::ptr_eq(p, picture) || (p.container.is_some() && p.container == picture.container)
+        })
         .unwrap_or_else(|| {
             images.push(picture.clone());
             images.len() - 1
@@ -6432,8 +6492,10 @@ pub(crate) fn render_planned(
     }
     catalog.finish();
     let mut maps: [BTreeMap<u16, char>; ReportFace::ALL.len()] = Default::default();
-    let mut images = Vec::new();
-    // The pictures embedded before the end, by index in `images`.
+    let mut images: Vec<Arc<Picture>> = Vec::new();
+    // The container pictures' indices in `images` by key, and the pictures
+    // embedded before the end.
+    let mut containers = BTreeMap::new();
     let mut embedded = BTreeSet::new();
     let image_ref = |index: usize| Ref::new(20 + (plan.pages.len() + index) as i32 * 2);
     let h = plan.paper.height;
@@ -6463,6 +6525,7 @@ pub(crate) fn render_planned(
             // `finish` ends without it.
             bytes.push(b'\n');
         }
+        let known = images.len();
         bytes.extend(encode_page(&scene, h, &mut maps, &mut images, &mut alphas)?);
         pdf.stream(stream, &bytes);
         let used: BTreeSet<usize> = scene
@@ -6475,21 +6538,38 @@ pub(crate) fn render_planned(
             .map(|picture| image_index(&mut images, picture))
             .collect();
         resources.push((used, alphas));
-        // A picture only `images` still holds, one the pictures' cache let
-        // go past its budget ([`ContainerCache`]), is on no later page: it
-        // is embedded now and its samples freed. The others wait for the
-        // end, as every picture of a document within the budget does.
+        for (index, picture) in images.iter().enumerate().skip(known) {
+            if let Some(key) = picture.container {
+                containers.insert(key, index);
+            }
+        }
+        // A picture the pictures' cache let go past its budget
+        // ([`ContainerCache`]) that only `images` still holds is embedded
+        // now and its samples freed; a later page that shows it again uses
+        // that image ([`image_index`]). The others wait for the end, as
+        // every picture of a document within the budget does.
         drop(scene);
-        for (index, picture) in images.iter_mut().enumerate() {
+        let gone = pictures.1.borrow_mut().take_gone();
+        for key in gone {
+            let Some(&index) = containers.get(&key) else {
+                continue;
+            };
             if embedded.contains(&index) {
                 continue;
             }
-            if let Some(picture) = Arc::get_mut(picture) {
+            if let Some(picture) = Arc::get_mut(&mut images[index]) {
                 embed_picture(&mut pdf, image_ref(index), picture)?;
                 picture.rgba = Vec::new();
                 embedded.insert(index);
             }
         }
+        #[cfg(test)]
+        pictures.1.borrow_mut().writer_only.push(
+            (images.iter())
+                .filter(|picture| Arc::strong_count(picture) == 1)
+                .map(|picture| picture.rgba.len())
+                .sum(),
+        );
     }
     // One graphics state object per opacity the document uses, after the
     // pictures' objects (each picture takes two).
