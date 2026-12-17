@@ -334,10 +334,12 @@ impl FrameValue {
         })
     }
 
-    /// What Perform Script or Exit Script leaves when it stores its
-    /// calculation in a form OpenMaker cannot decode: the value it runs
-    /// with (`kept`, empty when none), as before, but never proved for a
-    /// report ([`ScriptState::proven`]).
+    /// What Exit Script leaves when it stores its calculation in a form
+    /// OpenMaker cannot decode: the value it runs with (`kept`, empty when
+    /// none), as before, but never proved for a report
+    /// ([`ScriptState::proven`]). Perform Script marks its frame instead
+    /// (`unproved_parameter`), and the snapshot of that frame's state
+    /// carries this value.
     fn unproved(kept: Option<&Self>) -> Arc<Self> {
         Arc::new(Self {
             value: kept.map_or_else(Value::empty_text, |v| v.value.clone()),
@@ -365,6 +367,12 @@ enum FrameKind {
         index: isize,
         vars: Variables,
         parameter: Option<Arc<FrameValue>>,
+        /// Perform Script stored the parameter's calculation in a form
+        /// OpenMaker cannot decode. The script runs with the button's
+        /// parameter or none, as before, and the stack guard counts only
+        /// that, but a report may not rely on the answer
+        /// ([`ScriptState::proven`]).
+        unproved_parameter: bool,
     },
     /// A button's single step (`ScriptStackElementStep`): no variables of
     /// its own.
@@ -1788,6 +1796,7 @@ impl Runtime {
                 index: -1,
                 vars: Variables::new(),
                 parameter,
+                unproved_parameter: false,
             },
             file,
             window,
@@ -2038,8 +2047,18 @@ impl Runtime {
         let frame = index.map(|i| &self.stack[i]);
         let (name, parameter) = match frame.map(|f| &f.kind) {
             Some(FrameKind::Script {
-                script, parameter, ..
-            }) => (Some(Arc::from(script.name.as_str())), parameter.clone()),
+                script,
+                parameter,
+                unproved_parameter,
+                ..
+            }) => {
+                // An undecodable parameter answers as none, but unproved.
+                let parameter = match parameter {
+                    None if *unproved_parameter => Some(FrameValue::unproved(None)),
+                    parameter => parameter.clone(),
+                };
+                (Some(Arc::from(script.name.as_str())), parameter)
+            }
             _ => (None, None),
         };
         let step = step.and_then(|i| self.stack.get(i));

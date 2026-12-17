@@ -1289,7 +1289,10 @@ since the found set was read, a row the account may not view or a
 global the host marks unavailable, even inside `IsEmpty`, where such a
 read would otherwise err or read empty. So does a field object's own
 value that a conditional format reads as `Self`, read from any of
-these. A field that is merely empty still reads as empty. As a
+these, unless reading the field's content already fails: on a record
+deleted since the found set was read, output stops with that read's
+error 101 before the format is checked. Either way nothing is written
+or submitted. A field that is merely empty still reads as empty. As a
 precaution, a mismatch
 between flag `0x4` and the stored formula also refuses output, even
 though FileMaker shows an object with the flag alone. Hide conditions

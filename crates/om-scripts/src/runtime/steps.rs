@@ -628,16 +628,19 @@ impl Runtime {
         };
         let parameter = match self.eval_slot_literal(host, step, 0) {
             Some((value, literal)) => Some(FrameValue::evaluated(host, value, literal)),
-            None if step.undecodable_calculation(0) => {
-                Some(FrameValue::unproved(button.clone().flatten().as_deref()))
-            }
             None => button.clone().flatten(),
         };
         let parent_full_access = self.stack.last().is_some_and(|f| f.full_access);
-        let frame = match self.script_frame(host, file, script, parameter, parent_full_access) {
+        let mut frame = match self.script_frame(host, file, script, parameter, parent_full_access) {
             Ok(frame) => frame,
             Err(code) => return Exec::error(code),
         };
+        if let FrameKind::Script {
+            unproved_parameter, ..
+        } = &mut frame.kind
+        {
+            *unproved_parameter = step.undecodable_calculation(0);
+        }
         if button.is_some() {
             // A button's "current script" option (script-runtime.md 3.6
             // step 4): the stored value, 0 meaning Pause.
