@@ -2434,6 +2434,46 @@ impl NativeProvider {
         Ok(())
     }
 
+    /// Delete sends a record request, ending the no-submission proof.
+    /// Leave cleanup to the live sessions only if they still own every
+    /// acquisition. A refused delete then keeps the counts for Save or Revert.
+    pub(crate) fn leave_recovery_for_delete(&mut self) -> Result<(), DataError> {
+        self.remember_asset_drafts();
+        let Some(carry) = self
+            .scalar_carry
+            .as_ref()
+            .or(self.asset_settlement.as_ref())
+            .filter(|c| c.window == self.window)
+            .cloned()
+        else {
+            return Ok(());
+        };
+        if carry.assets_detached || !carry.detached_counts.is_empty() {
+            return Err(unresolved());
+        }
+        if carry.has_assets() {
+            if !self.assets_match(&carry.assets) {
+                return Err(unresolved());
+            }
+            self.validate_carry_group(&carry)?;
+            for part in &carry.owners {
+                let route = self.external.route(part.table).ok_or_else(unresolved)?;
+                self.external.with_owner(route, |owner, _| {
+                    if !owner.in_transaction() || !owner.assets_match(&part.assets) {
+                        return Err(unresolved());
+                    }
+                    Ok(())
+                })?;
+            }
+        }
+        self.scalar_carry.take_if(|c| c.window == self.window);
+        self.asset_settlement.take_if(|c| c.window == self.window);
+        if let Some(t) = &mut self.transaction {
+            t.single_root_start = None;
+        }
+        Ok(())
+    }
+
     pub(crate) fn validate_asset_change(&mut self) -> Result<(), DataError> {
         if let Some(carry) = self.custom_asset_receipt(self.window) {
             if carry.kind.prepared() && carry.assets_detached {

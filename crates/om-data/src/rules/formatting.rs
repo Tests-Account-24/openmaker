@@ -9,9 +9,9 @@
 //! merge). It does not know an opaque style's attributes: a function that
 //! changes them, or a style laid over another one, gives an unknown style,
 //! and `GetAsCSS` stops the evaluation. Text a formula adds unstyled is
-//! written unformatted. A style a formula sets itself (`TextColor`), an
-//! unknown one, or text from formatting the host could not read, refuses
-//! the write: OpenMaker writes no style the host did not supply.
+//! written unformatted. A host can also write a new color or point size on Text.
+//! Other new styles, unknown ones and text from formatting the host
+//! could not read still refuse the write.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Range;
@@ -24,9 +24,22 @@ use om_calc::{CharStyle, Text, Value};
 /// text between them is unformatted.
 pub type StoredRuns = Vec<(Range<usize>, u32)>;
 
+/// A style to copy exactly or a style a formula gives new text.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WrittenStyle {
+    Stored(u32),
+    /// 0xRRGGBB, including explicit black.
+    Color(u32),
+    /// Explicit size with inherited faces or a reset to Plain.
+    Size {
+        points: u16,
+        plain: bool,
+    },
+}
+
 /// The runs a write gives a cell: UTF-8 byte ranges of its new text, each
-/// with a stored style id, or `None` for text written unformatted.
-pub type WrittenRuns = Vec<(Range<usize>, Option<u32>)>;
+/// with a style, or `None` for text written unformatted.
+pub type WrittenRuns = Vec<(Range<usize>, Option<WrittenStyle>)>;
 
 /// What the host read of a formatted text cell, or of a cell whose text
 /// it could not read.
@@ -54,10 +67,11 @@ pub enum StoredCell {
 /// The formatted text cells of the record a write changes, and the cells
 /// whose text the host could not read, by cell. The host supplies it in
 /// [`super::WriteContext::stored_formatting`]. Without it, a calculated
-/// value is written as plain text, as before #1429.
+/// value with formatting refuses the write.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct StoredFormatting {
     cells: Arc<BTreeMap<u64, StoredCell>>,
+    calculated_styles: Option<Arc<BTreeMap<u32, WrittenStyle>>>,
     /// The most runs, unformatted ones included, the host can write into
     /// one cell.
     run_limit: usize,
@@ -67,8 +81,19 @@ impl StoredFormatting {
     pub fn new(cells: BTreeMap<u64, StoredCell>, run_limit: usize) -> Self {
         Self {
             cells: Arc::new(cells),
+            calculated_styles: None,
             run_limit,
         }
+    }
+
+    /// Accept new styles from calculations. For unchanged text, compare
+    /// them with equivalent stored styles by id, ignoring unmasked slots.
+    pub fn with_calculated_styles(
+        mut self,
+        calculated_styles: BTreeMap<u32, WrittenStyle>,
+    ) -> Self {
+        self.calculated_styles = Some(Arc::new(calculated_styles));
+        self
     }
 
     pub fn is_empty(&self) -> bool {
@@ -135,7 +160,7 @@ impl Unwritable {
 /// Where a run of a calculated text came from.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Origin {
-    Style(u32),
+    Style(WrittenStyle),
     /// The formatting of a cell the host could not read.
     Unreadable,
 }
@@ -172,12 +197,20 @@ fn tiled(runs: impl IntoIterator<Item = (Range<usize>, Origin)>, text: &str) -> 
 }
 
 /// `runs` with equal neighbours joined: what a reader sees of them.
-fn merged(runs: &Runs) -> Runs {
+fn merged(runs: &Runs, calculated_styles: Option<&BTreeMap<u32, WrittenStyle>>) -> Runs {
     let mut out: Runs = Vec::with_capacity(runs.len());
     for (range, origin) in runs {
+        // Only compare attributes here. When copying a stored run the host
+        // still needs its exact style, including the masked-out bytes.
+        let mut origin = *origin;
+        if let Some(Origin::Style(WrittenStyle::Stored(id))) = origin {
+            if let Some(&style) = calculated_styles.and_then(|c| c.get(&id)) {
+                origin = Some(Origin::Style(style));
+            }
+        }
         match out.last_mut() {
-            Some((last, previous)) if previous == origin => last.end = range.end,
-            _ => out.push((range.clone(), *origin)),
+            Some((last, previous)) if *previous == origin => last.end = range.end,
+            _ => out.push((range.clone(), origin)),
         }
     }
     out
@@ -192,7 +225,7 @@ fn own(stored: Option<&StoredFormatting>, cell: u64, text: &str) -> Runs {
         Some(StoredCell::Runs(runs)) => {
             let runs = runs
                 .iter()
-                .map(|(range, style)| (range.clone(), Origin::Style(*style)));
+                .map(|(range, style)| (range.clone(), Origin::Style(WrittenStyle::Stored(*style))));
             tiled(runs, text).unwrap_or_else(unreadable)
         }
         Some(StoredCell::Unreadable) => unreadable(),
@@ -346,7 +379,7 @@ impl Marks {
     }
 
     /// The runs of `value`, written as `text`, by origin.
-    fn origins(&self, value: &Value, text: &str) -> Result<Runs, Unwritable> {
+    fn origins(&self, value: &Value, text: &str, allow_new: bool) -> Result<Runs, Unwritable> {
         let Some(styled) = value.as_text() else {
             return Ok(Vec::new());
         };
@@ -356,12 +389,24 @@ impl Marks {
         }
         let mut origins = Vec::with_capacity(runs.len());
         for (range, style) in runs {
-            let origin = style
-                .opaque
-                .filter(|id| style == CharStyle::opaque(*id))
-                .and_then(|id| self.origins.get(usize::try_from(id).ok()?))
-                .ok_or(Unwritable::Formatted)?;
-            origins.push((range, *origin));
+            let origin = match style.opaque {
+                Some(id) if style == CharStyle::opaque(id) => {
+                    *self.origins.get(id as usize).ok_or(Unwritable::Formatted)?
+                }
+                None if allow_new && style.font.is_none() => {
+                    let new = match (style.color, style.size, style.flags) {
+                        (Some(rgb @ 0..=0xff_ffff), None, 0) => WrittenStyle::Color(rgb),
+                        (None, Some(points @ 1..), 0 | 0xffff_0000) => WrittenStyle::Size {
+                            points,
+                            plain: style.flags != 0,
+                        },
+                        _ => return Err(Unwritable::Formatted),
+                    };
+                    Origin::Style(new)
+                }
+                _ => return Err(Unwritable::Formatted),
+            };
+            origins.push((range, origin));
         }
         tiled(origins, text).ok_or(Unwritable::Formatted)
     }
@@ -376,15 +421,20 @@ impl Marks {
         cell: u64,
         (value, text): (&Value, &str),
         (existing, row): (&str, &BTreeMap<u64, String>),
+        text_field: bool,
     ) -> Result<Option<WrittenRuns>, Unwritable> {
         if self.unread(cell, row) {
             return Err(Unwritable::Unknown);
         }
-        let result = self.origins(value, text)?;
+        let calculated_styles = stored.and_then(|s| s.calculated_styles.as_deref());
+        let result = self.origins(value, text, text_field && calculated_styles.is_some())?;
         // FileMaker kept the stored run when the measured history kept its
         // text. Its masked-out slots changed, which no reader shows. Runs
         // the evaluator joined are the same formatting.
-        if text == existing && merged(&result) == merged(&own(stored, cell, existing)) {
+        if text == existing
+            && merged(&result, calculated_styles)
+                == merged(&own(stored, cell, existing), calculated_styles)
+        {
             return Ok(None);
         }
         if result
@@ -443,7 +493,13 @@ mod tests {
         let kept = marks.value(7, "abcde").unwrap();
         assert_eq!(kept.as_text().unwrap().styled_runs().len(), 2);
         let mut write = |value: &Value| {
-            marks.written(Some(&formatting), 7, (value, "abcde"), ("abcde", &existing))
+            marks.written(
+                Some(&formatting),
+                7,
+                (value, "abcde"),
+                ("abcde", &existing),
+                true,
+            )
         };
         assert_eq!(write(&kept), Ok(None));
         assert_eq!(write(&Value::text("abcde")), Err(Unwritable::Restyled));
@@ -459,13 +515,13 @@ mod tests {
         // and not over a cell under a key the host would not replace.
         let x = (&Value::text("x"), "x");
         let typed = BTreeMap::from([(8, "typed".to_owned())]);
-        let unknown = marks.written(Some(&formatting), 8, x, ("", &typed));
+        let unknown = marks.written(Some(&formatting), 8, x, ("", &typed), true);
         assert_eq!(unknown, Err(Unwritable::Unknown));
         let changes = [8, 9].map(|cell| (cell, Some("typed".to_owned())));
         let changes = BTreeMap::from(changes);
         assert_eq!(marks.type_over(&changes), BTreeSet::from([8]));
         assert_eq!(marks.misplaced(&changes), Some(9));
-        let replaced = marks.written(Some(&formatting), 8, x, ("", &typed));
+        let replaced = marks.written(Some(&formatting), 8, x, ("", &typed), true);
         assert_eq!(replaced, Ok(None));
     }
 }

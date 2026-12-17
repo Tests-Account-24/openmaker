@@ -427,14 +427,13 @@ pub(super) fn pdf(ui: &mut egui::Ui, d: &mut crate::scripting::PdfDialog) -> Opt
     answer
 }
 
-#[cfg(test)]
+#[cfg(all(test, target_os = "linux"))]
 mod tests {
     use super::*;
 
     /// Save Records as PDF answers with the chosen file's native path
     /// (#2114), so a name the chooser shows that is not UTF-8 (#670) is
     /// saved to as itself, not as its lookalike.
-    #[cfg(target_os = "linux")]
     #[test]
     fn a_pdf_path_that_is_not_utf8_is_saved_to_as_itself() {
         use crate::scripting::PdfDialog;
@@ -457,10 +456,8 @@ mod tests {
             path: std::path::PathBuf::new(),
             current_record: false,
         };
-        // The bundled fonts have no U+FFFD: it is drawn as a box.
         let mut app = Harness::builder()
             .with_context_setup(crate::theme::install)
-            .allow_missing_glyphs()
             .build_ui_state(
                 |ui, (d, answer): &mut (PdfDialog, Option<Answer>)| {
                     if let Some(chosen) = pdf(ui, d) {

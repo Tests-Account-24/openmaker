@@ -3,8 +3,6 @@
 //! runtime handles itself, and the decoding of every other step's
 //! parameters into a [`ScriptHost`] call.
 
-use std::sync::Arc;
-
 use om_calc::eval::{Repetition, VarScope};
 use om_calc::{Ctx, Value, ValueType};
 
@@ -258,7 +256,7 @@ impl Runtime {
                 .rposition(|f| matches!(f.kind, FrameKind::Script { .. }));
             match caller {
                 _ if is_final => self.final_result = Some(value.clone()),
-                Some(i) => self.stack[i].result = Some(Arc::new(value.clone())),
+                Some(i) => self.stack[i].result = Some(FrameValue::calculated(host, value.clone())),
                 None => {}
             }
         }
@@ -314,8 +312,20 @@ impl Runtime {
         } else {
             Value::empty_text()
         };
-        self.variables(host, &name).set(&name, repetition, value);
+        self.assign_result(host, &name, repetition, value);
         Exec::ok()
+    }
+
+    fn assign_result(
+        &mut self,
+        host: &mut dyn ScriptHost,
+        name: &str,
+        repetition: Repetition,
+        value: Value,
+    ) {
+        let unavailable = host.unavailable_input().is_some_and(|flag| flag.get());
+        self.variables(host, name)
+            .set_calculated(name, repetition, value, unavailable);
     }
 
     /// The map a variable name selects for the current frame.
@@ -415,7 +425,7 @@ impl Runtime {
             } else {
                 value
             };
-            self.variables(host, &name).set(&name, repetition, value);
+            self.assign_result(host, &name, repetition, value);
             return Exec::ok();
         }
         if step.field_spec().is_some_and(|s| s.is_variable()) {
@@ -428,6 +438,7 @@ impl Runtime {
             Some(field) if step.id() == 61 && insert.select_all => {
                 Exec::from_host(host.insert_text(field, value))
             }
+            _ if matches!(step.id(), 61 | 77) => Exec::from_host(host.insert_entry(insert, value)),
             _ => Exec::from_host(host.insert(insert, value)),
         }
     }
@@ -442,8 +453,13 @@ impl Runtime {
     ) -> Value {
         let cx_locale = host.locale().clone();
         let today = host.today();
-        let current = self.variables(host, name).get(name, repetition).cloned();
-        match current {
+        let (current, unavailable) = self.variables(host, name).read(name, repetition);
+        if unavailable {
+            if let Some(input) = host.unavailable_input() {
+                input.set(true);
+            }
+        }
+        match current.cloned() {
             Some(old) if old.value_type() != ValueType::Container => {
                 let cx = Ctx::new(&cx_locale, today);
                 let mut text = old.to_text(&cx).into_string();
@@ -601,7 +617,7 @@ impl Runtime {
             _ => None,
         };
         let parameter = match self.eval_slot(host, step, 0) {
-            Some(e) => Some(e.value),
+            Some(e) => Some(FrameValue::calculated(host, e.value)),
             None => button.clone().flatten(),
         };
         let parent_full_access = self.stack.last().is_some_and(|f| f.full_access);
@@ -657,7 +673,9 @@ impl Runtime {
         };
         match host.perform_script_on_server(&call) {
             Ok(reply) => {
-                let result = reply.result.map(|v| Arc::new(self.as_text(host, &v)));
+                let result = reply
+                    .result
+                    .map(|v| FrameValue::supplied(self.as_text(host, &v)));
                 if let Some(frame) = self.stack.last_mut() {
                     frame.result = result;
                 }
@@ -676,6 +694,11 @@ impl Runtime {
         let parameter = self
             .eval_slot(host, step, 0)
             .map(|e| self.as_text(host, &e.value));
+        // A server parameter travels as text. Refuse the call before
+        // sending a substitute the other end cannot distinguish from data.
+        if host.unavailable_input().is_some_and(|flag| flag.get()) {
+            return Err(ErrorCode::UNAVAILABLE);
+        }
         if parameter
             .as_ref()
             .is_some_and(|p| self.text_of(host, p).chars().count() > PSOS_LIMIT)
@@ -1406,7 +1429,7 @@ impl Runtime {
             }
             147 => {
                 // The slot can survive without an active target (script-steps.md 5.1).
-                if !step.has_flag(flag::FIELD_SPEC_BY_CALC) {
+                if !step.uses_calculated_field_name() {
                     return Exec::error(ErrorCode::FIELD_MISSING);
                 }
                 let Some(name) = self.slot_text(host, step, 1) else {
@@ -1508,7 +1531,8 @@ impl Runtime {
                 if id == 35 {
                     host.import_records(&call)
                 } else {
-                    host.export_records(&call)
+                    let file = self.script_file(host);
+                    host.export_records_with(&call, self.step_variables(file))
                 }
             }
             // Windows
@@ -1742,10 +1766,9 @@ impl Runtime {
                 return self.write_target(host, step, response.body, insert, variable);
             }
             91 | id::REPLACE_FIELD_CONTENTS_BY_NAME => {
-                // 249 names its field with the calculation in slot 1, found
-                // as Set Field By Name finds its target (script-steps.md
-                // 12.4); a name that finds none is error 102 [I].
-                let field = if id == id::REPLACE_FIELD_CONTENTS_BY_NAME {
+                // Without an active name, 249 uses the inline field or
+                // the editor with focus, as 91 does (script-steps.md 12.4).
+                let field = if step.uses_calculated_field_name() {
                     let Some(name) = self.slot_text(host, step, 1) else {
                         return Exec::error(ErrorCode::INVALID);
                     };
@@ -1753,6 +1776,10 @@ impl Runtime {
                         Ok(field) => Some(field),
                         Err(e) => return Exec::from_host(Err(e)),
                     }
+                } else if step.has_flag(flag::FIELD_SPEC) && field.is_none() {
+                    // A variable cannot name a field to replace. Never
+                    // fall back to the active field for an invalid target.
+                    return Exec::error(ErrorCode::INVALID);
                 } else {
                     field
                 };

@@ -156,7 +156,6 @@ fn commit(
     elapsed
 }
 
-#[cfg(target_os = "linux")]
 #[test]
 #[ignore = "a measurement for release builds; set OM_COMMIT_FILE"]
 fn commit_timings() {

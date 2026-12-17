@@ -132,7 +132,7 @@ const MAX_PATHS: usize = 16;
 /// OpenMaker Server answers for a hosted file that is closing or opening,
 /// and answered for a missing name before #914 and for a closed file before
 /// #939.
-const NOT_HOSTED: [u16; 2] = [4, 0x4fb5];
+const NOT_HOSTED: [u16; 2] = [4, om_protocol::OpenReply::FILE_NOT_FOUND];
 
 /// Keep a bounded alert while counting problems omitted from it.
 #[derive(Default)]

@@ -298,9 +298,11 @@ when the record session begins, and its original own principal, static rules,
 schema and file identity are captured before the new record is reserved.
 For an existing record, `prepare_container_edit` takes the exact accepted page's
 RID/version and attachment field before acquisition. It checks own static
-View/Edit, layout/field and library permissions, reads the original stored row
-and its container identities without advancing the accepted version, then locks
-the same RID at that version. Existing pending acquisitions or a later observed
+View/Edit, layout/field and library permissions and reads the original stored row
+and its container identities without advancing the accepted version. The desktop
+locks the record at that version before preparing a first-repetition insert.
+When preparation starts the record session itself, it takes the same lock
+after those checks. Existing pending acquisitions or a later observed
 version cannot supply this baseline. Libraries whose existing header lacks its native identity remain unsupported:
 normal library creation supplies that identity, but extending an unidentified
 library does not repair it. No identity is invented for recovery.
@@ -311,6 +313,14 @@ The accepted acquisition retains immutable bytes, library/member identities and
 owned counts. Availability checks use cached proof and send no requests.
 Missing proof refuses reconnect before it opens or closes a session; an
 unacknowledged upload retains its request bytes and remains Unresolved.
+
+Delete Record can end this recovery option even if the host refuses
+the deletion. Before sending the delete, OpenMaker checks that the live
+record sessions still own the attachments and can release them. If that
+check fails, it stops before sending. Otherwise the sessions keep the
+references until deletion is confirmed, Save or Revert. The delete is
+a record request, so the previous proof that no request went out can
+no longer support reconnect.
 
 Explicit Reconnect detaches the sole cleanup receipt before closing the old
 session and revalidates all own and asset proof. A new record reserves one
