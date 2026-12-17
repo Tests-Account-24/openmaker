@@ -1647,7 +1647,11 @@ and stays soft at 300% and 400%, and on 4096 it is zoomed at 400%. Each
 raster is no larger than its 100% raster times the zoom and a few texels,
 and they are packed as epaint packs them. For a glyph shaped otherwise
 across a wrap, that size is assumed (a contextual form about as large as
-the form it replaces), not known. Past the budget, text keeps its 100%
+the form it replaces), not known. A glyph that is not whitespace and has no
+100% raster, too small to leave ink (Inter's `¹` at 1.5 pt and 1 pixel per
+point, 2 by 3 texels at 400%) or already past epaint's limit, counts as a
+raster three ems square at the zoomed size, a color glyph's canvas; that
+its ink fits in it is assumed. Past the budget, text keeps its 100%
 raster, which the layer scales: soft.
 
 Within that assumption, zoomed text never takes the atlas past 80%:

@@ -550,10 +550,10 @@ fn demand(
     for ((glyph, &reshaped), &size) in glyphs.zip(reshaped).zip(sizes) {
         let uv = glyph.uv_rect;
         if uv.is_nothing() {
-            // Inkless, or past epaint's limit already: zoomed in, it stays
-            // so; zoomed out, it is counted as three ems, a color glyph's
-            // canvas.
-            if !glyph.chr.is_whitespace() && (scale < 1.0 || reshaped) {
+            // Too small to leave ink, which it may gain zoomed in (Inter's
+            // `¹` at 1.5 points and 1 pixel per point), or past epaint's
+            // limit already: counted as three ems, a color glyph's canvas.
+            if !glyph.chr.is_whitespace() {
                 let ems = glyph.font_height * original.pixels_per_point * 3.0;
                 alone.push([(ems * scale + 4.0).min(most); 2]);
             }
@@ -1138,7 +1138,11 @@ mod tests {
             .chain(operators)
             .collect();
         let mut fonts = atlas(2048);
-        pass(&mut fonts.with_pixels_per_point(2.5), &joined, &joined, 3.0);
+        let drawn = pass(&mut fonts.with_pixels_per_point(2.5), &joined, &joined, 3.0);
+        // The 144 operator jobs, last, stay sharp.
+        assert!(drawn[drawn.len() - 144..]
+            .iter()
+            .all(|galley| zoomed(galley, 3.0)));
 
         // Characters each drawn five times at two offsets, in an atlas half
         // full of them: laying each out alone would rasterize more than
@@ -1154,6 +1158,17 @@ mod tests {
         assert!(!zoomed(&drawn[0], 4.0));
         assert_eq!(fonts.font_atlas_fill_ratio(), fill);
         assert!(texels(&fonts, &plain) == before, "glyphs were written over");
+
+        // Inter's superscript one at 1.5 points and 1 pixel per point
+        // leaves no ink at 100%, but zoomed 400% it is 2 by 3 texels, with
+        // no room left below 100% `W`s that fill the atlas.
+        let filled: Vec<_> = ((0..24).map(|i| 467.0 + i as f32 * 0.001))
+            .chain([311.0])
+            .flat_map(|size| glyphs(['W'], size))
+            .chain(glyphs(['¹'], 1.5))
+            .collect();
+        let mut fonts = atlas(2048);
+        pass(&mut fonts.with_pixels_per_point(1.0), &filled, &filled, 4.0);
     }
 
     /// The texels of `galley`'s rasters in `fonts`' atlas.
