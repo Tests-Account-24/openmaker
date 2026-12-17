@@ -67,8 +67,14 @@ fn is_delimiter(c: char) -> bool {
 
 /// Characters that open and close a text literal: `"`, `“`, `”`, `„`, `‟`
 /// and full-width `＂` (not `″` or `〝`).
-pub(crate) fn is_quote(c: char) -> bool {
+fn is_quote(c: char) -> bool {
     matches!(ascii(c), '"' | '\u{201C}'..='\u{201F}')
+}
+
+/// Characters a backslash quotes inside a literal. The scanner checks
+/// the ASCII equivalent but keeps the original character.
+pub(crate) fn is_literal_escape_target(c: char) -> bool {
+    is_quote(c) || matches!(ascii(c), '\\' | '¶')
 }
 
 /// `DBCalcScan::IsIdentifierChar`: everything but whitespace and delimiters.
@@ -284,12 +290,10 @@ impl<'a> Scanner<'a> {
                     self.pos += i + c.len_utf8();
                     return Ok(value);
                 }
-                '\\' => {
-                    match chars.next_if(|&(_, e)| is_quote(e) || matches!(ascii(e), '\\' | '¶')) {
-                        Some((_, e)) => value.push(e),
-                        None => value.push('\\'),
-                    }
-                }
+                '\\' => match chars.next_if(|&(_, e)| is_literal_escape_target(e)) {
+                    Some((_, e)) => value.push(e),
+                    None => value.push('\\'),
+                },
                 '¶' => value.push('\r'),
                 '\r' => value.push('\u{E004}'),
                 _ => value.push(c),

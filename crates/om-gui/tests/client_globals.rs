@@ -164,3 +164,153 @@ fn scripts_set_global_fields_for_their_session() {
     // value.
     assert_eq!(setting_elsewhere(&hosted), "stored");
 }
+
+fn open_unreadable(
+    tag: &str,
+    root: &mut om_hbam::OwnedNode,
+    bytes: &[u8],
+) -> (hosted::Hosted, common::App) {
+    root.put(
+        &[
+            &uint_segment(TABLE),
+            &[5],
+            &om_hbam::serial::encode(1),
+            &uint_segment(fixture::NAME),
+        ],
+        om_hbam::OwnedNode::leaf(Vec::new(), bytes.to_vec()),
+    );
+    let file = fixture::TempFile::from_tree(tag, root);
+    let hosted = hosted::host_file(
+        tag,
+        Path::new(&file.0),
+        fixture::FILE,
+        (fixture::ACCOUNT, fixture::PASSWORD),
+    );
+    let mut app = common::harness(Box::new(hosted.provider()));
+    hosted.fill_form(&mut app);
+    common::click(&mut app, "Open");
+    (hosted, app)
+}
+
+#[test]
+fn a_step_cannot_write_the_empty_substitute_for_an_unreadable_text_cell() {
+    use om_hbam::{record::records, Cell, HbamFile};
+    let script = fixture::script(
+        1,
+        "Read stored text",
+        vec![
+            fixture::on(86, true),
+            set_field(SETTING, r#""kept""#),
+            set_field(SETTING, r#"Tasks::Name & "x""#),
+            set_variable("$copy", "Get ( LastError )"),
+            set_field_by_name(
+                r#""Tasks::Name""#,
+                r#"If ( IsValid ( Tasks::Name ) ; "empty" ; "invalid" )"#,
+            ),
+            set_variable("$replace", "Get ( LastError )"),
+            set_variable("$bad", r#"Tasks::Name & "suffix""#),
+            set_variable("$$saved", "$BAD"),
+            set_field(SETTING, "$bad"),
+            set_variable("$direct", "Get ( LastError )"),
+            // Reassigning the original leaves the copy unsafe. The same
+            // text from a literal can be written.
+            set_variable("$bad", r#""?suffix""#),
+            set_field(SETTING, "$$saved"),
+            set_variable("$later", r#"Get ( LastError ) & "/" & Tasks::Setting"#),
+            set_field(SETTING, "$bad"),
+            // An absent cell is empty. Skipping the branch that reads
+            // Name lets the next edit and its commit go ahead.
+            set_field(
+                fixture::COUNT,
+                "If ( IsEmpty ( Tasks::Code ) ; Tasks::Count + 1 ; Length ( Tasks::Name ) )",
+            ),
+            ScriptStep::new(75),
+            show(
+                r#"$copy & "/" & $replace & "/" & $direct & "/" & $later & "/" &
+                   Get ( LastError ) & "/" & Tasks::Setting"#,
+            ),
+        ],
+    );
+    // Write through each Get selector, then repeat with identical
+    // literal text. The second result must replace the failed one.
+    let call = |arg: &str| {
+        let mut step = fixture::perform_script(3);
+        step.set_calculation(0, Some(&calc(arg)));
+        step
+    };
+    let report = r#"$$parameter & "/" & Get ( LastError ) & "/" & Tasks::Setting"#;
+    let caller = fixture::script(
+        2,
+        "Call with stored text",
+        vec![
+            fixture::on(86, true),
+            set_field(SETTING, r#""safe""#),
+            call(r#"Tasks::Name & "arg""#),
+            set_field(SETTING, "Get ( ScriptResult )"),
+            set_variable("$failed", report),
+            set_variable("$$literal", "1"),
+            call(r#""?arg""#),
+            set_field(SETTING, "Get ( ScriptResult )"),
+            show(&format!(r#"$failed & " then " & {report}"#)),
+        ],
+    );
+    let callee = fixture::script(
+        3,
+        "Use parameter",
+        vec![
+            fixture::on(86, true),
+            set_field(SETTING, "Get ( ScriptParameter )"),
+            set_variable("$$parameter", r#"Get ( LastError ) & "/" & Tasks::Setting"#),
+            fixture::with_calc(
+                103,
+                r#"If ( $$literal ; "?result" ; Tasks::Name & "result" )"#,
+            ),
+        ],
+    );
+    let mut root = fixture::tree(&[script, caller, callee], true);
+    // A lone surrogate in the stored bytes, as in the record rules test.
+    let bytes = [0x0e, 0xd8, 0].map(|b| b ^ 0x5a).to_vec();
+    let (hosted, mut app) = open_unreadable("unreadable-step-text", &mut root, &bytes);
+    common::wait_until(&mut app, "hosted file", |app| {
+        assert!(app.state().error().is_none(), "{:?}", app.state().error());
+        app.state().is_settled()
+    });
+    expect(&mut app, "Read stored text", "3/3/3/3/kept/0/?suffix");
+    expect(
+        &mut app,
+        "Call with stored text",
+        "3/safe/3/safe then 0/?arg/0/?result",
+    );
+    let file = HbamFile::open(hosted.file()).unwrap();
+    let rows = records(&file.key_tree().unwrap(), TABLE);
+    assert_eq!(rows[0].text(fixture::COUNT).unwrap().unwrap(), "4");
+    assert_eq!(rows[0].cells[&fixture::NAME], Cell::Value(bytes));
+}
+
+#[test]
+fn a_script_can_read_its_replacement_for_unreadable_text_before_commit() {
+    use om_hbam::{record::records, HbamFile};
+    let repair = fixture::script(
+        1,
+        "Replace stored text",
+        vec![
+            fixture::on(86, true),
+            set_field(fixture::NAME, r#""fresh""#),
+            set_variable("$write", "Get ( LastError )"),
+            set_field(SETTING, r#"Tasks::Name & "x""#),
+            show(r#"$write & "/" & Get ( LastError ) & "/" & Tasks::Setting"#),
+            ScriptStep::new(75),
+        ],
+    );
+    let mut root = fixture::tree(&[repair], true);
+    let bytes = [0x0e, 0xd8, 0].map(|b| b ^ 0x5a);
+    let (hosted, mut app) = open_unreadable("repair-step-text", &mut root, &bytes);
+    common::wait_until(&mut app, "hosted file", |app| {
+        assert!(app.state().error().is_none(), "{:?}", app.state().error());
+        app.state().is_settled()
+    });
+    expect(&mut app, "Replace stored text", "0/0/freshx");
+    let file = HbamFile::open(hosted.file()).unwrap();
+    let rows = records(&file.key_tree().unwrap(), TABLE);
+    assert_eq!(rows[0].text(fixture::NAME).unwrap().unwrap(), "fresh");
+}

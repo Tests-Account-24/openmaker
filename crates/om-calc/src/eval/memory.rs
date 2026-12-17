@@ -75,7 +75,8 @@ pub struct MemoryHost {
     pub unsupported: Vec<String>,
     /// Evaluations stop once this time has passed
     /// ([`CalcHost::interrupted`]), as a script's time limit stops them on
-    /// OpenMaker Server.
+    /// OpenMaker Server; a related read then fails with error 1
+    /// ([`CalcError::CANCELED`]), as the server's do.
     pub deadline: Option<Instant>,
     /// What one evaluation may build ([`CalcHost::limits`]).
     pub limits: CalcLimits,
@@ -347,6 +348,9 @@ impl CalcHost for MemoryHost {
         record: u64,
         related: u64,
     ) -> Result<Vec<u64>, CalcError> {
+        if self.interrupted() {
+            return Err(CalcError::CANCELED);
+        }
         let missing = || CalcError::from_code(103).expect("nonzero");
         let path = self.path(occurrence, related).ok_or_else(missing)?;
         let cx = Ctx::new(&self.locale, self.today);

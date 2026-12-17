@@ -59,6 +59,13 @@ no record, the way scripts do (script-runtime.md 13.21): fields read empty,
 globals their values, and `Get` answers normally. While a record of a non-empty
 found set is still being fetched, an object with a hide condition is withheld.
 
+For a button with both stored text and a label calculation, the
+[calculated label flag](re/layout-model.md#534-buttonobjflags-and-the-calculated-icon-2611)
+selects the calculation. This includes button bar segments where the
+stored text is just a newline ([#2258](https://github.com/OpenMaker-Dev/openmaker/issues/2258)).
+FileMaker Pro 26.1.1 showed the calculated captions in Browse. Applying
+the same rule to nonblank text and popover buttons is inferred.
+
 An object's `Self` is its content. In Browse, a repeating field has
 one hide condition for the whole field. Its `Self` and an unsubscripted
 reference to the field read the first displayed repetition. If the range

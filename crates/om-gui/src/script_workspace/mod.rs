@@ -1543,7 +1543,7 @@ impl ScriptWorkspace {
                         self.set_step_calculation(i, index, target, Some(&calc));
                     }
                 }
-                Some(calculation::CalcOutcome::Cancel) => {}
+                Some(calculation::CalcOutcome::Keep) => {}
                 None => {
                     self.dialog = Some(Dialog::Calculation {
                         id,

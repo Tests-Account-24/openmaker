@@ -749,7 +749,11 @@ fn insert_from_url_stores_container_data() {
     std::fs::create_dir_all(&documents).unwrap();
     let local = documents.join(format!("om-url-{}.png", std::process::id()));
     std::fs::write(&local, png()).unwrap();
-    let result = run_with(&mut client, 26, &format!("file://{}", local.display()));
+    #[cfg(windows)]
+    let url = format!("file:///{}", local.display().to_string().replace('\\', "/"));
+    #[cfg(not(windows))]
+    let url = format!("file://{}", local.display());
+    let result = run_with(&mut client, 26, &url);
     let _ = std::fs::remove_file(&local);
     assert!(result.starts_with("0|om-url-"), "{result}");
     assert!(run_with(&mut client, 26, "file:///etc/hostname").starts_with("100|"));

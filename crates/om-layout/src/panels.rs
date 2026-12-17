@@ -16,10 +16,10 @@ use crate::{LayoutObject, ObjectKind, ObjectStore};
 /// another control's panel, tab and slide panels mixed) each chooses from
 /// the same panels, and a listed panel outside them never shows. The
 /// order of choice still differs by view: after a window's own choice,
-/// Browse, reports and a host with a window take the default panel before
-/// the current one, while the Layout canvas, field traversal and a host
-/// without a window take the current panel first. How FileMaker treats
-/// such a list is unmeasured.
+/// Browse, scripted field traversal, reports and a host with a window take
+/// the default panel before the current one, while the Layout canvas and a
+/// host without a window take the current panel first. How FileMaker
+/// treats such a list is unmeasured.
 pub fn control_panels<'a, F>(
     control: &'a LayoutObject,
     object: F,
@@ -53,7 +53,18 @@ pub struct PanelContents {
 }
 
 impl PanelContents {
+    /// The Layout canvas starts on the file's saved current panel.
     pub fn new(store: &ObjectStore) -> Self {
+        Self::build(store, false)
+    }
+
+    /// Browse starts on the default panel. A valid window choice in
+    /// [`Self::visible`] still takes precedence over this initial panel.
+    pub fn for_window(store: &ObjectStore) -> Self {
+        Self::build(store, true)
+    }
+
+    fn build(store: &ObjectStore, browse: bool) -> Self {
         let index: BTreeMap<_, _> = store.objects.iter().rev().map(|o| (o.id, o)).collect();
         let mut contents = Self::default();
         for control in index.values() {
@@ -75,8 +86,15 @@ impl PanelContents {
                     .tab
                     .as_ref()
                     .into_iter()
-                    .flat_map(|tab| [tab.current_panel_key, tab.default_panel_key])
-                    .find(|key| *key != 0 && contents.controls.get(key) == Some(&control.id))
+                    .flat_map(|tab| {
+                        if browse {
+                            [tab.default_panel_key, tab.current_panel_key]
+                        } else {
+                            [tab.current_panel_key, tab.default_panel_key]
+                        }
+                    })
+                    // Browse can match a child whose actual id is zero.
+                    .find(|key| (browse || *key != 0) && contents.contains(control.id, *key))
                     .unwrap_or(first);
                 contents.initial.insert(control.id, initial);
             }

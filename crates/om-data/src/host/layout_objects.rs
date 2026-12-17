@@ -13,7 +13,7 @@
 //! at the current record's row.
 
 use om_calc::eval::{CalcHost, Context};
-use om_calc::{Ctx, Value};
+use om_calc::{CalcError, Ctx, Value};
 use om_layout::panels::control_panels;
 use om_layout::{Layout, LayoutObject, ObjectKind, PartKind, Rect};
 
@@ -88,8 +88,14 @@ impl ScreenView {
 pub trait ObjectState {
     /// A field object's data formatted as the object shows it, in
     /// `repetition` (1-based) of portal row `row` (1-based); empty without a
-    /// record.
-    fn content(&mut self, object: &LayoutObject, repetition: u32, row: u32) -> String;
+    /// record or when a read fails. A read the host stopped (error 1,
+    /// [`CalcError::CANCELED`]) is that error, which ends the calculation.
+    fn content(
+        &mut self,
+        object: &LayoutObject,
+        repetition: u32,
+        row: u32,
+    ) -> Result<String, CalcError>;
     /// Hosts without a client window use the panel stored in the file.
     fn front_panel(&self, layout: &Layout, control: &LayoutObject) -> Option<u64> {
         stored_panel(layout, control)
@@ -102,8 +108,8 @@ pub trait ObjectState {
 pub struct NoRecord;
 
 impl ObjectState for NoRecord {
-    fn content(&mut self, _: &LayoutObject, _: u32, _: u32) -> String {
-        String::new()
+    fn content(&mut self, _: &LayoutObject, _: u32, _: u32) -> Result<String, CalcError> {
+        Ok(String::new())
     }
 
     fn hidden(&mut self, _: &LayoutObject) -> bool {
@@ -643,7 +649,8 @@ pub fn owner_info_not_found() -> String {
 /// `GetLayoutObjectAttribute ( name ; attribute ; repetition ; row )` on
 /// the window's layout: empty text for an object or attribute that does
 /// not exist. Names and attribute names match in any case; repetition and
-/// row 0 act as 1 (the whole field for `bounds`).
+/// row 0 act as 1 (the whole field for `bounds`). The error is a stopped
+/// read of a field object's `content` ([`ObjectState::content`]).
 pub fn layout_object_attribute(
     window: &ObjectWindow<'_>,
     schema: &CalcSchema,
@@ -652,13 +659,13 @@ pub fn layout_object_attribute(
     repetition: u32,
     row: u32,
     state: &mut dyn ObjectState,
-) -> Value {
+) -> Result<Value, CalcError> {
     let layout = window.layout;
     let Some(object) = named_object(layout, name) else {
-        return Value::empty_text();
+        return Ok(Value::empty_text());
     };
     let attribute = attribute.to_ascii_lowercase();
-    let flag = |b: bool| Value::text(if b { "1" } else { "0" });
+    let flag = |b: bool| Ok(Value::text(if b { "1" } else { "0" }));
     // Body objects of a list without records are not drawn, nor is
     // anything in Table view.
     let screen = window.screen.as_ref();
@@ -725,7 +732,7 @@ pub fn layout_object_attribute(
         "source" => source(schema, object),
         "content" if !drawn => String::new(),
         "content" => match object.kind() {
-            ObjectKind::Field => state.content(object, repetition.max(1), row.max(1)),
+            ObjectKind::Field => state.content(object, repetition.max(1), row.max(1))?,
             // A page number or count is only known while printing: `?`,
             // with no error (O3, O4).
             ObjectKind::Text
@@ -769,7 +776,7 @@ pub fn layout_object_attribute(
         "uuid" => object.uuid.as_ref().map(uuid_text).unwrap_or_default(),
         _ => String::new(),
     };
-    Value::text(text)
+    Ok(Value::text(text))
 }
 
 /// A portal row's height: the portal's height over its rows; 0 outside a
@@ -894,14 +901,15 @@ fn source(schema: &CalcSchema, object: &LayoutObject) -> String {
 /// there, a related one the portal row's record), with the session's active
 /// field having focus, in screen points when the session has a desktop
 /// window ([`ScreenView::of`]). A list or table view without records draws
-/// no body.
+/// no body. A read the host stopped is error 1, which ends the
+/// calculation.
 pub fn answer(
     host: &mut dyn CalcHost,
     schema: &CalcSchema,
     session: &SessionInfo,
     args: &[Value],
     context: &Context,
-) -> Value {
+) -> Result<Value, CalcError> {
     let cx = Ctx::new(host.locale(), host.today());
     let text = |i: usize| {
         args.get(i)
@@ -915,10 +923,10 @@ pub fn answer(
     };
     let (name, attribute, repetition, row) = (text(0), text(1), number(2), number(3));
     let Some(entry) = session.window_layout(schema) else {
-        return Value::empty_text();
+        return Ok(Value::empty_text());
     };
     let Some(layout) = entry.layout.as_deref() else {
-        return Value::empty_text();
+        return Ok(Value::empty_text());
     };
     let focus = focused_object(
         schema,
@@ -967,38 +975,50 @@ impl ObjectState for HostState<'_, '_> {
         )
     }
 
-    fn content(&mut self, object: &LayoutObject, repetition: u32, row: u32) -> String {
+    fn content(
+        &mut self,
+        object: &LayoutObject,
+        repetition: u32,
+        row: u32,
+    ) -> Result<String, CalcError> {
         let (Some(occurrence), Some(record)) = (self.context.occurrence, self.context.record)
         else {
-            return String::new();
+            return Ok(String::new());
         };
         let Some(spec) = object.field_spec() else {
-            return String::new();
+            return Ok(String::new());
         };
         let (Some(field_occurrence), Some(field)) = (
             om_layout::occurrence_id(spec.table_key),
             om_hbam::serial::raw_of_id(spec.field_key),
         ) else {
-            return String::new();
+            return Ok(String::new());
         };
         let target = if field_occurrence == occurrence {
             Some(record)
         } else {
-            self.host
-                .related_record(
-                    occurrence,
-                    record,
-                    field_occurrence,
-                    row.max(1) as usize - 1,
-                )
-                .ok()
-                .flatten()
+            match self.host.related_record(
+                occurrence,
+                record,
+                field_occurrence,
+                row.max(1) as usize - 1,
+            ) {
+                Ok(target) => target,
+                Err(e) if e == CalcError::CANCELED => return Err(e),
+                Err(_) => None,
+            }
         };
         let Some(target) = target else {
-            return String::new();
+            return Ok(String::new());
         };
-        let value = super::read_field(self.host, field_occurrence, target, field, repetition);
-        om_calc::eval::display(&value, &*self.host)
+        let value = super::read_field_unless_stopped(
+            self.host,
+            field_occurrence,
+            target,
+            field,
+            repetition,
+        )?;
+        Ok(om_calc::eval::display(&value, &*self.host))
     }
 
     fn hidden(&mut self, object: &LayoutObject) -> bool {
@@ -1111,7 +1131,7 @@ mod tests {
             body_shown: true,
         };
         match layout_object_attribute(&window, &schema, name, attribute, 0, 0, &mut NoRecord) {
-            Value::Text(t) => t.as_str().to_owned(),
+            Ok(Value::Text(t)) => t.as_str().to_owned(),
             other => panic!("{other:?}"),
         }
     }
@@ -1293,8 +1313,8 @@ mod tests {
             assert_eq!(picked, some(window), "case {i}");
             let picked = NoRecord.front_panel(&layout, &control);
             assert_eq!(picked, some(stored), "case {i}");
-            // The canvas and traversal show the file's pick and what is on
-            // it, and nothing else.
+            // The Layout canvas shows the file's pick and what is on it, and
+            // nothing else.
             let contents = PanelContents::new(&layout.objects);
             for &(id, _, parent) in objects {
                 let shown = contents.visible(id, &BTreeMap::new(), &BTreeSet::new());

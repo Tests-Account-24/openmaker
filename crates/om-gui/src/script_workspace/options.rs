@@ -1091,12 +1091,24 @@ impl StepOptions {
         let names = self.names.clone();
         self.nested = match &self.rows[row].edit {
             Edit::Calculation {
-                text, specified, ..
+                slot,
+                text,
+                was,
+                specified,
+                ..
             } => {
-                // The text as typed, when it compiles; else the stored one.
+                // Reopening a stored calculation must also restore the
+                // occurrence of its unqualified fields.
                 let shown = specified
                     .clone()
                     .filter(|c| self.calc_text(c) == *text)
+                    .or_else(|| {
+                        if text == was {
+                            super::editable_calculation(&self.original, *slot)
+                        } else {
+                            None
+                        }
+                    })
                     .or_else(|| calculation::compile(text, names.as_deref()).ok());
                 Some(Nested::Calculation {
                     row,
@@ -1512,7 +1524,7 @@ impl StepOptions {
                     }
                     true
                 }
-                Some(CalcOutcome::Cancel) => true,
+                Some(CalcOutcome::Keep) => true,
                 None => false,
             },
             Nested::Field { row, dialog } => match dialog.show(ctx, true) {

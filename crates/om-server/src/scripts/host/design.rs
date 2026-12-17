@@ -12,12 +12,13 @@ use std::sync::Arc;
 use om_calc::eval::{default_call, Context, HostFunction};
 use om_calc::{CalcError, Ctx, Locale, Value};
 use om_data::host::layout_objects::{self, ObjectState, ObjectWindow};
-use om_data::host::{read_field, CalcSchema, FileCalc, LayoutEntry};
+use om_data::host::{read_field_unless_stopped, CalcSchema, FileCalc, LayoutEntry};
 use om_hbam::slot::uint_segment;
 use om_hbam::{KeyTree, OwnedNode, SlotReader};
 use om_layout::LayoutObject;
 use om_scripts::runtime::Mode;
 
+use super::get::unless_stopped;
 use super::related::SessionSource;
 use super::ServerHost;
 use crate::engine::{Read, ReadError, View, NO_LIMIT};
@@ -197,7 +198,7 @@ impl ServerHost {
     ) -> Result<Value, CalcError> {
         match function {
             HostFunction::Named(name) if name.eq_ignore_ascii_case("GetLayoutObjectAttribute") => {
-                Ok(self.layout_object_attribute(args))
+                self.layout_object_attribute(args)
             }
             _ => self.shared_call(function, args, context),
         }
@@ -350,8 +351,9 @@ impl ServerHost {
     }
 
     /// `GetLayoutObjectAttribute` on the window's layout, in layout
-    /// coordinates, on the window's current record.
-    fn layout_object_attribute(&mut self, args: &[Value]) -> Value {
+    /// coordinates, on the window's current record; error 1 when the
+    /// script's stop cut short the read of a field object's content.
+    fn layout_object_attribute(&mut self, args: &[Value]) -> Result<Value, CalcError> {
         let cx = self.cx();
         let text = |i: usize| {
             args.get(i)
@@ -365,10 +367,10 @@ impl ServerHost {
         };
         let (name, attribute, repetition, row) = (text(0), text(1), number(2), number(3));
         let Some(schema) = self.design() else {
-            return Value::empty_text();
+            return Ok(Value::empty_text());
         };
         let Some(layout) = self.window_layout(&schema).and_then(|l| l.layout) else {
-            return Value::empty_text();
+            return Ok(Value::empty_text());
         };
         let window = self.window.as_ref();
         // A list or table without records draws no body.
@@ -412,38 +414,43 @@ struct WindowState<'h> {
 }
 
 impl ObjectState for WindowState<'_> {
-    fn content(&mut self, object: &LayoutObject, repetition: u32, row: u32) -> String {
+    fn content(
+        &mut self,
+        object: &LayoutObject,
+        repetition: u32,
+        row: u32,
+    ) -> Result<String, CalcError> {
         let host = &mut *self.host;
         let Some((occurrence, record)) = host
             .window
             .as_ref()
             .and_then(|w| Some((w.occurrence, w.record()?)))
         else {
-            return String::new();
+            return Ok(String::new());
         };
         let Some(spec) = object.field_spec() else {
-            return String::new();
+            return Ok(String::new());
         };
         let (Some(field_occurrence), Some(field)) = (
             om_layout::occurrence_id(spec.table_key),
             om_hbam::serial::raw_of_id(spec.field_key),
         ) else {
-            return String::new();
+            return Ok(String::new());
         };
         // A related field shows the portal row's record, else the first.
         let index = row.max(1) as usize - 1;
         let target = if field_occurrence == occurrence {
             Some(record)
         } else {
-            host.related_set(occurrence, record, field_occurrence)
-                .ok()
+            unless_stopped(host.related_set(occurrence, record, field_occurrence))?
                 .and_then(|records| records.get(index).copied())
         };
         let Some(target) = target else {
-            return String::new();
+            return Ok(String::new());
         };
-        let value = read_field(host, field_occurrence, target, field, repetition.max(1));
-        om_calc::eval::display(&value, &*host)
+        let value =
+            read_field_unless_stopped(host, field_occurrence, target, field, repetition.max(1))?;
+        Ok(om_calc::eval::display(&value, &*host))
     }
 
     fn hidden(&mut self, object: &LayoutObject) -> bool {

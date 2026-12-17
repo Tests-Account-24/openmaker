@@ -368,6 +368,48 @@ fn a_fresh_script_uses_its_windows_provider_cursor() {
     assert_eq!(stored_names(&hosted), expected);
 }
 
+/// Continue in W2, then select the window where the user moved to task 2.
+/// The script must write to that task, even though it paused on task 1.
+#[test]
+fn continue_keeps_the_record_selected_in_another_window_during_the_pause() {
+    let script = fixture::script(
+        1,
+        "Mark after pause",
+        vec![
+            fixture::go_to_record(1),
+            new_window("W2"),
+            window_step(123, Some("Tasks")),
+            ScriptStep::new(62),
+            window_step(123, Some("Tasks")),
+            fixture::set_field(fixture::NAME, "\"marked\""),
+            ScriptStep::new(75),
+        ],
+    );
+    let hosted = host_scripts("pause-other", &[script]);
+    let mut expected = stored_names(&hosted);
+    let mut app = open_and_run(&hosted, "Mark after pause");
+    common::wait_until(&mut app, "the pause", |app| app.state().script_paused());
+    app.query_all(By::new().label("Next"))
+        .next()
+        .unwrap()
+        .click_accesskit();
+    app.run_steps(2);
+    common::wait_until(&mut app, "task 2 in the first window", |app| {
+        app.query_all(By::new().label("Record Number"))
+            .next()
+            .is_some_and(|n| n.value().as_deref() == Some("2"))
+    });
+    open_root_menu(&mut app, "Window");
+    app.get_by_role_and_label(egui::Role::Button, "W2").click();
+    app.run_steps(2);
+    common::wait_until(&mut app, "W2", |app| app.state().window_name() == "W2");
+    common::click(&mut app, "Continue");
+    common::wait_until(&mut app, "the write", |app| !app.state().script_running());
+    assert!(app.state().error().is_none(), "{:?}", app.state().error());
+    expected.iter_mut().find(|(id, _)| *id == 2).unwrap().1 = Some("marked".into());
+    assert_eq!(stored_names(&hosted), expected);
+}
+
 #[test]
 fn a_script_started_during_a_pause_keeps_both_windows_and_the_right_cursor() {
     let hosted = host_scripts("paused", &independent_windows(true));

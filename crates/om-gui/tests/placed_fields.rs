@@ -966,6 +966,7 @@ fn insert_field_puts_its_edit_box_where_filemaker_pro_did() {
         .set_layout_parts(om_data::layout_placement::PartsChange {
             layout: u32::try_from(fixture::LAYOUT).unwrap(),
             expected: catalog_revision(&shown),
+            added_top: None,
             change: om_data::layout_placement::PartChange::Add {
                 part_type: 7,
                 size: 22.0,
@@ -2520,6 +2521,7 @@ fn add_footer(other: &mut om_provider::NativeProvider) {
         .set_layout_parts(om_data::layout_placement::PartsChange {
             layout: u32::try_from(fixture::LAYOUT).unwrap(),
             expected: catalog_revision(&shown),
+            added_top: None,
             change: om_data::layout_placement::PartChange::Add {
                 part_type: 7,
                 size: 22.0,
@@ -2687,6 +2689,86 @@ fn a_retyped_text_is_kept_when_save_layout_meets_a_changed_layout() {
     assert!(!app.state().layout_unsaved());
 }
 
+#[test]
+fn a_part_added_elsewhere_is_not_the_drop_the_window_sent() {
+    use om_data::layout_placement::{PartChange, PartsChange};
+    let file = form_file();
+    let hosted = hosted::host_file(
+        "part-elsewhere",
+        Path::new(&file.0),
+        fixture::FILE,
+        (ACCOUNT, PASSWORD),
+    );
+    let mut app = open_window(&hosted);
+    common::click(&mut app, "Edit Layout");
+    common::wait_for_label(&mut app, "Body boundary");
+    let tool = app.get_by_label("Part Tool").rect().center();
+    let canvas = app.get_by_label("Layout canvas").rect();
+    drag(&mut app, tool, canvas.min + egui::vec2(200.0, 217.0));
+    common::wait_for_label(&mut app, "Footer");
+    app.get_by_role_and_label(egui::accesskit::Role::RadioButton, "Footer")
+        .click();
+    app.run_steps(2);
+
+    // The other client adds the same kind and height, 20 points lower.
+    let mut other = hosted.opened();
+    let layout = u32::try_from(fixture::LAYOUT).unwrap();
+    let shown = other.layout_member(fixture::LAYOUT).unwrap().unwrap();
+    let resized = other
+        .set_layout_parts(PartsChange {
+            layout,
+            expected: catalog_revision(&shown),
+            added_top: None,
+            change: PartChange::Resize {
+                part: 1,
+                part_type: 4,
+                size: 220.0,
+            },
+        })
+        .unwrap();
+    let add = PartsChange {
+        layout,
+        expected: resized.revision,
+        added_top: Some(220.0),
+        change: PartChange::Add {
+            part_type: 7,
+            size: 17.0,
+        },
+    };
+    let added = other.set_layout_parts(add.clone()).unwrap();
+    assert!(added.changed);
+    // A retry from the actual position still succeeds without a write.
+    let retry = other.set_layout_parts(add).unwrap();
+    assert!(!retry.changed);
+    assert_eq!(retry.revision, added.revision);
+    other.close();
+    common::click(&mut app, "OK");
+    common::wait_until(&mut app, "the competing Footer read", |app| {
+        app.state().is_settled() && app.query_by_label("Footer boundary").is_some()
+    });
+    shot(
+        &mut app,
+        "part-conflict",
+        "The Footer another client added farther down",
+    );
+    let stored = hosted
+        .opened()
+        .layout_member(fixture::LAYOUT)
+        .unwrap()
+        .unwrap();
+    assert_eq!(catalog_revision(&stored), added.revision);
+    let parts = om_data::layout_placement::parts(&stored).unwrap();
+    assert_eq!(
+        (parts[1].part_type, parts[1].top, parts[1].height),
+        (7, 220.0, 17.0)
+    );
+    assert!(
+        app.state().error().is_some_and(|e| e.contains("position")),
+        "{:?}",
+        app.state().error()
+    );
+}
+
 /// Part Setup's Create adds a Header above the body, which moves the body's
 /// field down by its 110 points, and Delete removes it again, each with the
 /// operation `om-author`'s `change_parts` uses
@@ -2775,6 +2857,7 @@ fn part_setup_creates_and_deletes_a_header_and_the_body_boundary_is_dragged() {
         .set_layout_parts(om_data::layout_placement::PartsChange {
             layout: u32::try_from(fixture::LAYOUT).unwrap(),
             expected: catalog_revision(&shown),
+            added_top: None,
             change: om_data::layout_placement::PartChange::Add {
                 part_type: 7,
                 size: 22.0,

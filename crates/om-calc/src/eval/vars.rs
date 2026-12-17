@@ -73,14 +73,21 @@ impl VarScope {
     }
 }
 
+#[derive(Clone, Debug)]
+struct Assignment {
+    value: Value,
+    // Even an empty result can depend on text the host could not read.
+    unavailable: bool,
+}
+
 /// Variables by name and repetition. Names compare case-insensitively and
 /// include their dollar signs; `$x` is `$x[1]`, and every repetition (0 and
 /// negative ones included) is a value of its own. Values keep their type,
-/// styles and precision. Setting an empty value removes the entry: an empty
-/// variable and a missing one are the same (script-runtime.md 5.3).
+/// styles and precision. An empty variable reads as missing
+/// (script-runtime.md 5.3), even if a failed read must be remembered.
 #[derive(Debug, Default)]
 pub struct Variables {
-    map: HashMap<(String, Repetition), Value>,
+    map: HashMap<(String, Repetition), Assignment>,
     /// Clones share this identity until persistent values are assigned.
     revision: u64,
     /// Withheld assignments in the current evaluation, shared by nested
@@ -119,18 +126,40 @@ impl Variables {
 
     /// The value of `name[repetition]`, `None` when unset.
     pub fn get(&self, name: &str, repetition: impl Into<Repetition>) -> Option<&Value> {
-        self.map.get(&(fold(name), repetition.into()))
+        self.read(name, repetition).0
+    }
+
+    /// The visible value and whether the assignment depended on an
+    /// unavailable input. A calculation must check both, even when the
+    /// variable reads as unset.
+    pub fn read(&self, name: &str, repetition: impl Into<Repetition>) -> (Option<&Value>, bool) {
+        match self.map.get(&(fold(name), repetition.into())) {
+            Some(a) => ((!a.value.is_empty()).then_some(&a.value), a.unavailable),
+            None => (None, false),
+        }
     }
 
     /// Sets `name[repetition]`; an empty value removes it.
     pub fn set(&mut self, name: &str, repetition: impl Into<Repetition>, value: Value) {
+        self.set_calculated(name, repetition, value, false);
+    }
+
+    /// Replace the value and its input history together. Keep the history
+    /// of an empty result until another assignment or the end of the scope.
+    pub fn set_calculated(
+        &mut self,
+        name: &str,
+        repetition: impl Into<Repetition>,
+        value: Value,
+        unavailable: bool,
+    ) {
         let key = (fold(name), repetition.into());
         self.pending.remove(&key);
         self.revision = NEXT_REVISION.fetch_add(1, Ordering::Relaxed);
-        if value.is_empty() {
+        if value.is_empty() && !unavailable {
             self.map.remove(&key);
         } else {
-            self.map.insert(key, value);
+            self.map.insert(key, Assignment { value, unavailable });
         }
     }
 
@@ -143,6 +172,8 @@ impl Variables {
         self.pending.clear();
     }
 
+    /// True if a snapshot can omit this map. Even a failed read with an
+    /// empty result needs to be preserved.
     pub fn is_empty(&self) -> bool {
         self.map.is_empty()
     }
@@ -151,7 +182,8 @@ impl Variables {
     pub fn iter(&self) -> impl Iterator<Item = (&str, &Repetition, &Value)> {
         self.map
             .iter()
-            .map(|((name, rep), value)| (name.as_str(), rep, value))
+            .filter(|(_, a)| !a.value.is_empty())
+            .map(|((name, rep), a)| (name.as_str(), rep, &a.value))
     }
 
     /// A snapshot would lose assignments waiting for their inputs.

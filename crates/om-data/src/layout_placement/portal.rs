@@ -146,8 +146,8 @@ pub fn theme_key(member: &OwnedNode) -> Option<u64> {
 }
 
 /// How far the rows of a new portal sit inside it on layout `member`, whose
-/// theme is `theme` (`[6, 5, T]`, if it has one): the portal's drawn left
-/// and top border widths ([`om_layout::Layout::portal_row_inset`]).
+/// theme is `theme` (`[6, 5, T]`, if it has one): the portal's left
+/// and top row offsets ([`om_layout::Layout::portal_row_inset`]).
 fn row_inset(member: &OwnedNode, theme: Option<&OwnedNode>, portal: &[u8]) -> Option<(f64, f64)> {
     let id = be_uint(&member.segment)?;
     let mut catalogs = vec![OwnedNode::list(

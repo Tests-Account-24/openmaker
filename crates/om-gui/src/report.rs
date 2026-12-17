@@ -364,16 +364,18 @@ fn rounded_rect(c: &mut Content, r: &Rect, height: f64, radius: f64) {
         .close_path();
 }
 
-/// An object's or part's fill and borders. `radius` is the corners'
-/// (`corner_radius`): a rounded frame's fill takes the rounded shape, and
-/// its border, which must be the same on every side, follows it inside the
-/// bounds.
+/// An object's or part's fill, its image fill (`layers`) and its borders.
+/// `radius` is the corners' (`corner_radius`): a rounded frame's fill
+/// takes the rounded shape, and its border, which must be the same on every
+/// side, follows it inside the bounds. `images` collects the pictures the
+/// page draws ([`image_index`]).
 fn box_style(
     c: &mut Content,
     r: &Rect,
     height: f64,
-    style: &ResolvedStyle,
+    (style, layers): (&ResolvedStyle, &[(Arc<Picture>, Rect)]),
     radius: f64,
+    images: &mut Vec<Arc<Picture>>,
     alphas: &mut BTreeSet<u8>,
 ) -> Result<(), ReportError> {
     let radius = fitted_radius(r, radius);
@@ -385,6 +387,21 @@ fn box_style(
         }
         c.fill_nonzero();
         close(c, opened);
+    }
+    // Between the fill and the border, as Browse paints them: the last
+    // layer first, so that the first lies on top, each stretched over its
+    // frame and clipped to the rounded one. A square frame needs no clip:
+    // an object's layers fill its bounds, and a part's are clipped to it.
+    if !layers.is_empty() {
+        c.save_state();
+        if radius > 0.0 {
+            rounded_rect(c, r, height, radius);
+            c.clip_nonzero().end_path();
+        }
+        for (picture, frame) in layers.iter().rev() {
+            draw_picture(c, frame, height, images, picture);
+        }
+        c.restore_state();
     }
     if radius > 0.0 {
         return rounded_border(c, r, height, style, radius, alphas);
@@ -1075,8 +1092,9 @@ fn prepare_text_pair(
     Ok((lines, height.max(value_height), false))
 }
 
-/// [`prepare_text_in`] for `object`'s displayed text, in the colors of its
-/// character runs ([`run_colors`]) and each paragraph's weight.
+/// [`prepare_text_in`] for `object`'s displayed text in `r`, upright (a
+/// turned object's from [`label_and_icon`]), in the colors of its character
+/// runs ([`run_colors`]) and each paragraph's weight.
 fn prepare_object_text(
     layout: &Layout,
     object: &LayoutObject,
@@ -1086,23 +1104,6 @@ fn prepare_object_text(
     overflow: Overflow,
     conditions: &[usize],
 ) -> Result<(Vec<TextLine>, f64, bool), ReportError> {
-    // Lay out the label before turning it. The saved bounds already
-    // enclose the rotated text. Keep their center in page coordinates.
-    let frame;
-    let r = match LabelTurn::read(object) {
-        Some(LabelTurn::Clockwise | LabelTurn::Counterclockwise) => {
-            let inset = (r.width() - r.height()) / 2.0;
-            frame = Rect {
-                left: r.left + inset,
-                right: r.right - inset,
-                top: r.top - inset,
-                bottom: r.bottom + inset,
-                ..Default::default()
-            };
-            &frame
-        }
-        _ => r,
-    };
     let value = &text.value;
     if let Some(pair) = text_pair(object) {
         return prepare_text_pair(layout, object, pair, value, r, style);
@@ -1180,7 +1181,7 @@ fn text_box_style(
             }
         }
     }
-    for (pad, inset) in style.padding.iter_mut().zip(label_inset(object)) {
+    for (pad, inset) in style.padding.iter_mut().zip(label_inset(layout, object)) {
         if inset > 0.0 {
             *pad = Some(pad.unwrap_or(0.0) + inset);
         }
@@ -1192,11 +1193,18 @@ fn text_box_style(
 /// border or margin stored for it (top, right, bottom, left). FileMaker Pro
 /// 26 clips a starter label's text to its frame less 1 point on every side,
 /// and a button's label to its frame less 2 points above and 1 at the left
-/// (layout-model.md 6.5).
-fn label_inset(object: &LayoutObject) -> [f64; 4] {
+/// (layout-model.md 6.5). Most of the starters' label-only buttons store
+/// just that padding on their inner border (component 2), which Browse
+/// reserves. So a button side whose inner border stores padding takes that
+/// instead ([`label_and_icon`]), and none of this inset: inferred.
+fn label_inset(layout: &Layout, object: &LayoutObject) -> [f64; 4] {
     match object.kind() {
         ObjectKind::Text => [1.0; 4],
-        ObjectKind::Button => [2.0, 0.0, 0.0, 1.0],
+        ObjectKind::Button => {
+            let stored = inner_padding(layout, object);
+            let inset = [2.0, 0.0, 0.0, 1.0];
+            std::array::from_fn(|i| if stored[i].is_some() { 0.0 } else { inset[i] })
+        }
         _ => [0.0; 4],
     }
 }
@@ -1660,6 +1668,22 @@ impl TextLine {
         out
     }
 
+    /// The box the line takes: from its start across its glyphs' advances,
+    /// and from its face's ascent above the baseline to its descent below,
+    /// at the line's size. Preview's accessible label for the line covers it
+    /// [I: what FileMaker Pro's Preview exposes is unmeasured].
+    pub(crate) fn extent(&self) -> Rect {
+        let face = self.face.face();
+        let unit = self.size / f64::from(face.units_per_em());
+        Rect {
+            left: self.x,
+            top: self.baseline - f64::from(face.ascender()) * unit,
+            right: self.x + self.glyphs.iter().map(|g| g.1).sum::<f64>(),
+            bottom: self.baseline - f64::from(face.descender()) * unit,
+            ..Default::default()
+        }
+    }
+
     /// The line's parts of one color: its glyphs, their color, and where the
     /// first starts.
     pub(crate) fn parts(&self) -> impl Iterator<Item = (&[(u16, f64, char)], Color, f64)> + '_ {
@@ -1710,6 +1734,8 @@ pub(crate) struct ReportObject {
     /// A line's start and end points in layout points ([`line_endpoints`]);
     /// `None` for other objects.
     pub line: Option<[(f64, f64); 2]>,
+    /// Its style's image fill ([`Pictures::fill_images`]).
+    pub images: Vec<(Arc<Picture>, Rect)>,
 }
 
 /// A line's endpoints within `r`: it starts at the left edge with
@@ -1739,6 +1765,9 @@ pub(crate) struct Picture {
     pub opaque: bool,
     /// Preview's upload of these samples, released with the picture.
     pub texture: OnceLock<egui::TextureHandle>,
+    /// A container picture's key: pictures with the same key have the same
+    /// samples, so a document embeds them once ([`image_index`]).
+    container: Option<ContainerKey>,
 }
 impl std::fmt::Debug for Picture {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -1779,7 +1808,7 @@ fn decode_container_picture(
     size: (f64, f64),
     print_scale: f64,
     clockwise: bool,
-) -> ContainerPicture {
+) -> Option<(Picture, [f64; 4])> {
     use image::{DynamicImage, ImageDecoder, ImageFormat, ImageReader};
     let decoded = std::panic::catch_unwind(|| {
         let mut reader = ImageReader::new(std::io::Cursor::new(data))
@@ -1846,7 +1875,7 @@ fn decode_container_picture(
     let (width, height) = rgba.dimensions();
     let rgba = rgba.into_raw();
     Some((
-        Arc::new(Picture {
+        Picture {
             width,
             height,
             opaque: rgba
@@ -1856,7 +1885,8 @@ fn decode_container_picture(
                 .all(|pixel| pixel[3] == u8::MAX),
             rgba,
             texture: OnceLock::new(),
-        }),
+            container: None,
+        },
         placed,
     ))
 }
@@ -1868,7 +1898,7 @@ fn decode_container_picture(
 #[derive(Default)]
 pub(crate) struct Pictures(
     RefCell<BTreeMap<PictureKey, DecodedPicture>>,
-    RefCell<BTreeMap<ContainerKey, ContainerPicture>>,
+    RefCell<ContainerCache>,
     RefCell<BTreeMap<IconKey, DecodedPicture>>,
     /// Where SVG pictures and icons are drawn apart
     /// ([`Pictures::drawn_apart`]).
@@ -2148,11 +2178,128 @@ type ContainerPicture = Option<(Arc<Picture>, [f64; 4])>;
 type IconKey = (u64, Option<[u8; 4]>, u32);
 impl std::fmt::Debug for Pictures {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let containers = self.1.borrow();
         f.debug_set()
             .entries(self.0.borrow().keys())
-            .entries(self.1.borrow().keys())
+            .entries(containers.shown.keys().chain(&containers.failed))
             .entries(self.2.borrow().keys())
             .finish()
+    }
+}
+
+/// The decoded container samples a report document keeps, in bytes
+/// ([`ContainerCache`]).
+const CONTAINER_BUDGET: usize = 512 << 20;
+
+/// The undecodable container data a [`ContainerCache`] remembers, so that
+/// data repeated on every page is not decoded again each time. Such an
+/// entry holds no samples, so the budget alone would keep every one.
+const KEPT_FAILURES: usize = 64;
+
+/// Container pictures decoded for one owner. Past `budget` bytes of
+/// samples the least recently used go first, and a picture larger than the
+/// budget is shown but not kept. A document embeds a picture that has gone
+/// once its page is written, and a later page that shows it again uses that
+/// image ([`render_planned`]), so it keeps about the budget however many
+/// pictures it prints, and at any Page Setup scale, which multiplies what
+/// each one holds ([`decode_container_picture`]).
+struct ContainerCache {
+    /// Each picture, where it goes in its frame, and its last use.
+    shown: BTreeMap<ContainerKey, (Arc<Picture>, [f64; 4], u64)>,
+    /// The keys by last use, least recent first.
+    order: BTreeMap<u64, ContainerKey>,
+    /// Data that did not decode, the latest last, at most
+    /// [`KEPT_FAILURES`].
+    failed: std::collections::VecDeque<ContainerKey>,
+    /// The pictures let go or not kept since [`ContainerCache::take_gone`].
+    gone: Vec<ContainerKey>,
+    uses: u64,
+    /// The samples `shown` holds, in bytes.
+    held: usize,
+    budget: usize,
+    /// After each page a document wrote with this cache, the samples only
+    /// its writer still held, in bytes ([`render_planned`]).
+    #[cfg(test)]
+    writer_only: Vec<usize>,
+}
+
+impl Default for ContainerCache {
+    fn default() -> Self {
+        ContainerCache::with_budget(CONTAINER_BUDGET)
+    }
+}
+
+impl ContainerCache {
+    fn with_budget(budget: usize) -> Self {
+        ContainerCache {
+            shown: BTreeMap::new(),
+            order: BTreeMap::new(),
+            failed: Default::default(),
+            gone: Vec::new(),
+            uses: 0,
+            held: 0,
+            budget,
+            #[cfg(test)]
+            writer_only: Vec::new(),
+        }
+    }
+
+    /// What is kept for `key`, its picture now the most recently used.
+    fn get(&mut self, key: &ContainerKey) -> Option<ContainerPicture> {
+        if let Some((picture, placed, used)) = self.shown.get_mut(key) {
+            self.order.remove(used);
+            self.uses += 1;
+            *used = self.uses;
+            self.order.insert(self.uses, *key);
+            return Some(Some((picture.clone(), *placed)));
+        }
+        self.failed.contains(key).then_some(None)
+    }
+
+    fn insert(&mut self, key: ContainerKey, shown: &ContainerPicture) {
+        let Some((picture, placed)) = shown else {
+            if self.failed.len() == KEPT_FAILURES {
+                self.failed.pop_front();
+            }
+            self.failed.push_back(key);
+            return;
+        };
+        if let Some((old, _, used)) = self.shown.remove(&key) {
+            self.order.remove(&used);
+            self.held -= old.rgba.len();
+        }
+        let bytes = picture.rgba.len();
+        if bytes > self.budget {
+            self.gone.push(key);
+            return;
+        }
+        while self.held + bytes > self.budget {
+            let Some((_, oldest)) = self.order.pop_first() else {
+                break;
+            };
+            if let Some((gone, ..)) = self.shown.remove(&oldest) {
+                self.held -= gone.rgba.len();
+                self.gone.push(oldest);
+            }
+        }
+        self.uses += 1;
+        self.order.insert(self.uses, key);
+        self.held += bytes;
+        self.shown
+            .insert(key, (picture.clone(), *placed, self.uses));
+    }
+
+    /// The keys of the pictures let go or not kept since last asked.
+    fn take_gone(&mut self) -> Vec<ContainerKey> {
+        std::mem::take(&mut self.gone)
+    }
+
+    fn clear(&mut self) {
+        self.shown.clear();
+        self.order.clear();
+        self.failed.clear();
+        self.gone.clear();
+        self.held = 0;
     }
 }
 
@@ -2185,29 +2332,177 @@ fn rasterize_icon(
     })
 }
 
-/// A button's icon square in `bounds`, ignoring inner padding: its side the
-/// icon size, at most the frame's; alone in the middle of the frame, or,
-/// with a label, centered 6 points plus half its side from the left edge,
-/// the label then starting its side plus 10 points from that edge.
-fn icon_square(object: &LayoutObject, bounds: &Rect, label: &str) -> Option<Rect> {
-    let button = object.button.as_ref().filter(|b| b.library_key != 0)?;
-    let side = f64::from(button.icon_size.max(1))
-        .min(bounds.width())
-        .min(bounds.height())
-        .max(0.0);
-    let x = if label.is_empty() {
-        (bounds.left + bounds.right) / 2.0
-    } else {
-        bounds.left + side / 2.0 + 6.0
+/// `object`'s printed lines for `text` in [`label_and_icon`]'s label box,
+/// none when it gives none or leaves a button's text no room, and a
+/// button's icon square.
+fn label_text_and_icon(
+    layout: &Layout,
+    object: &LayoutObject,
+    text: &ReportText,
+    bounds: &Rect,
+    style: &ResolvedStyle,
+    overflow: Overflow,
+    conditions: &[usize],
+) -> Result<(Vec<TextLine>, Option<Rect>), ReportError> {
+    // A label above or below its icon gets a box as high as its lines,
+    // as in Browse, so it sits at the top of that box whatever its
+    // alignment.
+    let stacked = object
+        .button
+        .as_ref()
+        .is_some_and(|b| b.library_key != 0 && matches!(b.display_type, 2 | 3));
+    let style = match stacked {
+        true => std::borrow::Cow::Owned(ResolvedStyle {
+            vertical_align: Some(0),
+            ..style.clone()
+        }),
+        false => std::borrow::Cow::Borrowed(style),
     };
-    let y = (bounds.top + bounds.bottom) / 2.0;
-    Some(Rect {
-        left: x - side / 2.0,
-        right: x + side / 2.0,
-        top: y - side / 2.0,
-        bottom: y + side / 2.0,
+    // A button's label shows only where its text padding leaves room, as
+    // in Browse (`paint_turned_text`); its print insets count here too.
+    // A label with room is laid out and cut to its box. Padding that is
+    // not a length is left for the layout to refuse.
+    let pad = style.padding.map(|p| p.unwrap_or(0.0));
+    let room = |r: &Rect| {
+        object.button.is_none()
+            || pad.iter().any(|p| !p.is_finite() || *p < 0.0)
+            || (r.width() - pad[1] - pad[3] > 0.0 && r.height() - pad[0] - pad[2] > 0.0)
+    };
+    let height = |inner: &Rect| {
+        // A label without room does not print. Its box takes all the
+        // icon and its gap leave, as Browse's measure of it nearly always
+        // does: its padding fills the box, or at no width it sets a
+        // character a line.
+        if !room(inner) {
+            return Ok(f64::INFINITY);
+        }
+        let (lines, needed, _) = prepare_object_text(
+            layout,
+            object,
+            text,
+            inner,
+            &style,
+            Overflow::Clip,
+            conditions,
+        )?;
+        Ok(lines_height(&lines, needed, inner, &style))
+    };
+    let (label, icon) = label_and_icon(layout, object, bounds, &text.value, height)?;
+    let lines = match label {
+        Some(label) if room(&label) => {
+            prepare_object_text(layout, object, text, &label, &style, overflow, conditions)?.0
+        }
+        _ => Vec::new(),
+    };
+    Ok((lines, icon))
+}
+
+/// The height of a box `lines` fit in without being cut, top-aligned in
+/// `r` with the padding of `style`: `needed`, or more when the first
+/// baseline, rounded to a whole point, carries the last line's descent
+/// lower ([`prepare_styled_text_in`]).
+fn lines_height(lines: &[TextLine], needed: f64, r: &Rect, style: &ResolvedStyle) -> f64 {
+    let Some(last) = lines.last() else {
+        return needed;
+    };
+    let face = last.face.face();
+    let descent = -f64::from(face.descender()) * last.size / f64::from(face.units_per_em());
+    let below = style.padding[2].unwrap_or(0.0);
+    needed.max(last.baseline + descent + below - r.top)
+}
+
+/// The box `object`'s label is laid out in, `None` when no label shows,
+/// and a button's icon square, placed as Browse places them
+/// (`paint_label_icon`), by [`crate::document::button_inner_box`] and
+/// [`crate::document::button_icon_and_label`]: a button with a label
+/// reserves its inner border's padding, and its icon goes on the side its
+/// display type names. A label above or below its icon is as high as
+/// `label_height` measures it in the box the padding leaves. A Text object
+/// takes its whole frame.
+///
+/// A turned Text object or button ([`LabelTurn`]) is laid out upright in
+/// its frame with the width and height exchanged for a quarter turn, as
+/// Browse lays it out. Its label box stays upright: both painters turn the
+/// lines about the frame's center ([`ReportObject::turn`]). Its icon
+/// square is where the turn takes it, and the painters turn the icon in it.
+fn label_and_icon(
+    layout: &Layout,
+    object: &LayoutObject,
+    bounds: &Rect,
+    label: &str,
+    label_height: impl FnOnce(&Rect) -> Result<f64, ReportError>,
+) -> Result<(Option<Rect>, Option<Rect>), ReportError> {
+    let turn = LabelTurn::read(object).unwrap_or_default();
+    let center = (
+        (bounds.left + bounds.right) / 2.0,
+        (bounds.top + bounds.bottom) / 2.0,
+    );
+    let upright = turned_rect(turn, center, bounds);
+    let Some(button) = &object.button else {
+        return Ok((Some(upright), None));
+    };
+    let has_label = !label.is_empty();
+    let padding = match has_label {
+        true => inner_padding(layout, object),
+        false => [None; 4],
+    };
+    let Some(inner) = crate::document::button_inner_box(&upright, padding) else {
+        return Ok((None, None));
+    };
+    if button.library_key == 0 {
+        return Ok((Some(inner), None));
+    }
+    let height = match has_label && matches!(button.display_type, 2 | 3) {
+        true => label_height(&inner)?,
+        false => 0.0,
+    };
+    let (icon, label) = crate::document::button_icon_and_label(
+        &inner,
+        (button.icon_size, button.display_type),
+        has_label,
+        padding,
+        || height,
+    );
+    let label = (label.width() > 0.0 && label.height() > 0.0).then_some(label);
+    Ok((label, Some(turned_rect(turn, center, &icon))))
+}
+
+/// The padding a button's inner border (component 2) stores, top, right,
+/// bottom and left, as Browse reads it (`paint_label_icon`).
+fn inner_padding(layout: &Layout, object: &LayoutObject) -> [Option<f64>; 4] {
+    crate::document::formatted_style(layout, object, &[], 2, 1).padding
+}
+
+/// `r` turned by `turn` about `center`, in page points: the rectangle its
+/// turned corners enclose, as `LabelTurn::rect` turns Browse's.
+fn turned_rect(turn: LabelTurn, center: (f64, f64), r: &Rect) -> Rect {
+    if turn == LabelTurn::Upright {
+        return r.clone();
+    }
+    let point = |x: f64, y: f64| {
+        let (dx, dy) = turn.offset(x - center.0, y - center.1);
+        (center.0 + dx, center.1 + dy)
+    };
+    let (a, b) = (point(r.left, r.top), point(r.right, r.bottom));
+    Rect {
+        left: a.0.min(b.0),
+        right: a.0.max(b.0),
+        top: a.1.min(b.1),
+        bottom: a.1.max(b.1),
         ..Default::default()
-    })
+    }
+}
+
+/// The PDF matrix that turns user space by `turn` about (`x`, `y`), in PDF
+/// coordinates, whose y axis points up: the turn [`turned_rect`] applies
+/// on the page.
+fn pdf_turn(turn: LabelTurn, x: f32, y: f32) -> [f32; 6] {
+    // The page's y axis points down: take each PDF axis there and back.
+    // Adding zero clears the sign of a negated zero.
+    let (a, b) = turn.offset(1.0_f32, 0.0);
+    let (c, d) = turn.offset(0.0_f32, -1.0);
+    let [a, b, c, d] = [a + 0.0, -b + 0.0, c + 0.0, -d + 0.0];
+    [a, b, c, d, x - (a * x + c * y), y - (b * x + d * y)]
 }
 impl Pictures {
     /// Preview's pictures: an SVG picture or icon not drawn yet is drawn in
@@ -2219,15 +2514,47 @@ impl Pictures {
     pub fn drawn_apart() -> Pictures {
         Pictures(
             Default::default(),
-            Default::default(),
+            // Preview keeps every container picture it showed until its
+            // pictures are cleared.
+            RefCell::new(ContainerCache::with_budget(usize::MAX)),
             Default::default(),
             Some(Drawing::default()),
             true,
         )
     }
 
+    /// A document's pictures keeping at most `budget` bytes of container
+    /// samples.
+    #[cfg(test)]
+    pub(crate) fn with_container_budget(budget: usize) -> Pictures {
+        Pictures {
+            1: RefCell::new(ContainerCache::with_budget(budget)),
+            ..Pictures::default()
+        }
+    }
+
+    /// The container samples kept, in bytes.
+    #[cfg(test)]
+    pub(crate) fn container_bytes(&self) -> usize {
+        let cache = self.1.borrow();
+        cache
+            .shown
+            .values()
+            .map(|(shown, ..)| shown.rgba.len())
+            .sum()
+    }
+
+    /// After each page a document wrote with these pictures, the samples
+    /// only its writer still held, in bytes.
+    #[cfg(test)]
+    pub(crate) fn writer_only(&self) -> Vec<usize> {
+        self.1.borrow().writer_only.clone()
+    }
+
     /// The scale pictures are sampled for on a page printed at `scale`
-    /// (Page Setup's): a document's at the size they print at, Preview's
+    /// (Page Setup's): a document's at the size they print at on the
+    /// sheet, Save Records as PDF's too, whose page in layout points
+    /// prints on the sheet at `scale` ([`PdfPage::Layout`]); Preview's
     /// at the layout's own size, as before scales other than 100%. Preview
     /// shows a page no larger than the sheet at 100% zoom and magnifies
     /// above it as zooming in does, so larger samples would only grow its
@@ -2329,11 +2656,22 @@ impl Pictures {
             print_scale.to_bits(),
             clockwise,
         );
-        if let Some(shown) = self.1.borrow().get(&key) {
-            return Some(shown.clone());
+        if let Some(shown) = self.1.borrow_mut().get(&key) {
+            return Some(shown);
         }
-        let shown = decode_container_picture(bytes, format, size, print_scale, clockwise);
-        self.1.borrow_mut().insert(key, shown.clone());
+        let shown = decode_container_picture(bytes, format, size, print_scale, clockwise).map(
+            |(picture, placed)| {
+                let container = Some(key);
+                (
+                    Arc::new(Picture {
+                        container,
+                        ..picture
+                    }),
+                    placed,
+                )
+            },
+        );
+        self.1.borrow_mut().insert(key, &shown);
         Some(shown)
     }
 
@@ -2346,20 +2684,73 @@ impl Pictures {
         print_scale: f64,
     ) -> Result<Arc<Picture>, ReportError> {
         let key = object.graphic.as_ref().map_or(0, |g| g.library_key);
-        let image = layout.library_images.get(&key).ok_or_else(|| {
-            ReportError::unsupported(format!(
+        let size = object.bounds.as_ref().map(|b| (b.width(), b.height()));
+        self.library(layout, key, size, print_scale, || {
+            format!(
                 "The picture of report object {} (library image {key}) is missing",
                 object.id
-            ))
-        })?;
+            )
+        })
+    }
+
+    /// The image fill of `style` (its `background-image` layers,
+    /// [`ResolvedStyle::background_images`]) on `frame`, the first on top,
+    /// each stretched over the frame as Browse draws them. Each image is
+    /// read as a static picture of that frame's size ([`Pictures::get`]),
+    /// from the same cache, so a raster image decodes once whatever frames
+    /// show it. A layer whose image is missing or does not decode refuses
+    /// the page, as such a picture does: PDF and Print refuse the job, and
+    /// Preview shows the pages that do not draw the layer. Browse leaves out
+    /// a missing image, but one with a known signature that does not decode
+    /// reaches `egui::Image::paint_at`, which paints egui's error mark
+    /// (`document.rs`'s `paint_box_with`). A frame with no area draws none.
+    /// `what` names the frame in a refusal.
+    fn fill_images(
+        &self,
+        layout: &Layout,
+        style: &ResolvedStyle,
+        frame: &Rect,
+        print_scale: f64,
+        what: impl Fn() -> String,
+    ) -> Result<Vec<(Arc<Picture>, Rect)>, ReportError> {
+        let keys = style.background_images.as_deref().unwrap_or_default();
+        let side = |points: f64| points.is_finite() && points > 0.0;
+        if keys.is_empty() || !side(frame.width()) || !side(frame.height()) {
+            return Ok(Vec::new());
+        }
+        let size = Some((frame.width(), frame.height()));
+        keys.iter()
+            .map(|&key| {
+                let picture = self.library(layout, key, size, print_scale, || {
+                    format!(
+                        "The image fill of {} (library image {key}) is missing",
+                        what()
+                    )
+                })?;
+                Ok((picture, frame.clone()))
+            })
+            .collect()
+    }
+
+    /// Library image `key` of `layout` as a static picture for a frame of
+    /// `size` points, an SVG rasterized for `print_scale` times it. A key
+    /// the library does not hold refuses with `missing`.
+    fn library(
+        &self,
+        layout: &Layout,
+        key: u64,
+        size: Option<(f64, f64)>,
+        print_scale: f64,
+        missing: impl FnOnce() -> String,
+    ) -> Result<Arc<Picture>, ReportError> {
+        let image =
+            (layout.library_images.get(&key)).ok_or_else(|| ReportError::unsupported(missing()))?;
         let size = if image.format == LibraryImageFormat::Svg {
-            let bounds = object
-                .bounds
-                .as_ref()
-                .ok_or_else(|| ReportError::unsupported("A report SVG picture has no bounds"))?;
+            let (width, height) =
+                size.ok_or_else(|| ReportError::unsupported("A report SVG picture has no bounds"))?;
             Some(static_picture::raster_size(
-                bounds.width() * print_scale,
-                bounds.height() * print_scale,
+                width * print_scale,
+                height * print_scale,
             )?)
         } else {
             None
@@ -2419,10 +2810,32 @@ pub(crate) struct ReportPart {
     pub bounds: Rect,
     pub style: ResolvedStyle,
     pub objects: Vec<ReportObject>,
+    /// Its style's image fill ([`Pictures::fill_images`]). A piece of a
+    /// body split across pages stretches it over the whole body, of which
+    /// `bounds` shows a piece.
+    pub images: Vec<(Arc<Picture>, Rect)>,
 }
 #[derive(Clone, Debug)]
 pub(crate) struct ReportPage {
     pub parts: Vec<ReportPart>,
+}
+
+impl ReportPage {
+    /// Every picture the page draws: image fills, static and container
+    /// pictures and button icons.
+    pub(crate) fn pictures(&self) -> impl Iterator<Item = &Arc<Picture>> {
+        self.parts.iter().flat_map(|part| {
+            let objects = part.objects.iter().flat_map(|object| {
+                let icon = object.icon.iter().map(|(icon, _)| icon);
+                let fill = object.images.iter().map(|(picture, _)| picture);
+                object.picture.iter().chain(icon).chain(fill)
+            });
+            part.images
+                .iter()
+                .map(|(picture, _)| picture)
+                .chain(objects)
+        })
+    }
 }
 
 type SourceObject<'a> = (&'a LayoutObject, Rect, usize);
@@ -2976,27 +3389,19 @@ struct PortalGeometry {
 fn portal_geometry(layout: &Layout, portal: &LayoutObject, rect: &Rect) -> Option<PortalGeometry> {
     let options = portal.portal.as_ref()?;
     let style = layout.object_style(portal, 1, 1);
-    // As Browse draws a border: a positive width that is not style 0 or 1.
-    let border = |side: usize| {
-        style.border_width[side]
-            .filter(|w| {
-                w.is_finite() && *w > 0.0 && !matches!(style.border_style[side], Some(0 | 1))
-            })
-            .unwrap_or(0.0)
-            .min(1000.0)
-    };
+    let [top, right, bottom, left] = style.portal_row_insets();
     let viewport = Rect {
-        left: rect.left + border(3),
-        top: rect.top + border(0),
-        right: rect.right - border(1),
-        bottom: rect.bottom - border(2),
+        left: rect.left + left,
+        top: rect.top + top,
+        right: rect.right - right,
+        bottom: rect.bottom - bottom,
         ..Default::default()
     };
     if !(viewport.width() > 0.0 && viewport.height() > 0.0) {
         return None;
     }
     let count = options.num_rows.clamp(1.0, 10_000.0);
-    let row_height = ((rect.height() - border(0) - border(2)).max(1.0) / count).max(1.0);
+    let row_height = ((rect.height() - top - bottom).max(1.0) / count).max(1.0);
     Some(PortalGeometry {
         // Less a rounding error: a frame of exactly n rows shows n, not n
         // and a sliver of another.
@@ -3005,7 +3410,7 @@ fn portal_geometry(layout: &Layout, portal: &LayoutObject, rect: &Rect) -> Optio
             .clamp(1.0, 10_000.0) as usize,
         row_height,
         first: options.initial_row.saturating_sub(1).max(0) as usize,
-        offset: (border(3), border(0)),
+        offset: (left, top),
         viewport,
     })
 }
@@ -3196,6 +3601,9 @@ fn report_object<'a>(
     // 5.5.2).
     let hide = object.flags & 0x4 != 0;
     let options = object.flags & !printed_flags(object.kind()) & !alignment_flags(layout, object);
+    // Text and buttons turn by a quarter or half turn as Browse turns them
+    // ([`label_and_icon`]); popover buttons and button bars do not print.
+    // How a turned object slides or sits in a portal row is unmeasured.
     let unsupported_turn = match LabelTurn::read(object) {
         None if !clockwise_picture(object) => true,
         Some(LabelTurn::Upright) => false,
@@ -3228,19 +3636,20 @@ fn report_object<'a>(
             object.kind()
         )));
     }
-    // A button prints as Browse draws it without an icon: its frame and its
-    // label. An icon, contents, or a field this version does not decode
-    // could change that appearance; so could a group's undecoded field.
+    // A button prints as Browse draws it: its frame, its icon and its
+    // label. Contents, or a field this version does not decode, could
+    // change that appearance; so could a group's undecoded field.
     match object.kind() {
         ObjectKind::Button => match &object.button {
             // Display type 1, "Image only", prints its icon alone and
-            // centered; 4, "Icon at left, text at right", left of the label.
-            // The icon-above, icon-below and icon-right placements are not
-            // drawn (layout-model.md 5.6.1).
-            Some(button) if button.library_key != 0 && !matches!(button.display_type, 1 | 4) => {
+            // centered; 2 to 5 above, below, left or right of the label, as
+            // Browse places them ([`label_and_icon`], layout-model.md 5.6.1).
+            // Browse places any other type's icon at the left; no file has
+            // shown one.
+            Some(button) if button.library_key != 0 && !(1..=5).contains(&button.display_type) => {
                 return Err(ReportError::unsupported(format!(
                     "Report button {} places its icon by display type {}; only display types 1 \
-                     (icon alone) and 4 (icon left of the label) print",
+                     to 5 print",
                     object.id, button.display_type
                 )))
             }
@@ -3510,12 +3919,7 @@ pub(crate) fn sorted_portal_rows(
         if data.no_access {
             continue;
         }
-        if !unrelated
-            && data
-                .unavailable_fields
-                .as_ref()
-                .is_some_and(|fields| fields.contains(&field.id))
-        {
+        if !unrelated && data.unavailable(field.id) {
             return Err(failed());
         }
         visible.push(id);
@@ -3624,6 +4028,7 @@ fn web_viewer_caption(
         radius: 2.0,
         icon: None,
         line: None,
+        images: Vec::new(),
     })
 }
 
@@ -3985,7 +4390,7 @@ struct LaidOutObject {
     text: Vec<TextLine>,
     /// The conditional formats that hold for it.
     conditions: Vec<usize>,
-    /// A button's icon square ([`icon_square`]).
+    /// A button's icon square ([`label_and_icon`]).
     icon: Option<Rect>,
     /// A portal row's background or a tab: drawn as a rectangle of this
     /// style, with `text`, instead of the object `index` names.
@@ -4457,6 +4862,25 @@ fn repeated_field(object: &LayoutObject) -> Option<&om_layout::FieldObject> {
         .filter(|field| object.kind() == ObjectKind::Field && field.shows_multiple_repetitions())
 }
 
+/// Bind `binding`, a copy of the object whose repeating field is `field`
+/// ([`repeated_field`]), to the repetition its cell `index` shows: the
+/// field's first displayed repetition plus `index`. [`report_object`]
+/// checked the range before layout.
+fn bind_cell(
+    binding: &mut LayoutObject,
+    field: &om_layout::FieldObject,
+    index: u32,
+) -> Result<(), ReportError> {
+    let first = field.field_spec.as_ref().map_or(1, |s| s.repetition.max(1));
+    let spec = binding
+        .field_obj
+        .as_mut()
+        .and_then(|f| f.field_spec.as_mut())
+        .ok_or_else(|| ReportError::unsupported("A report field has no binding"))?;
+    spec.repetition = first + index as i32;
+    Ok(())
+}
+
 /// A pair of horizontal repeating fields with a shared point of
 /// height (layout-model.md 5.4). The lower row may also be fixed.
 fn stacked_rows(upper: &LayoutObject, a: &Rect, lower: &LayoutObject, b: &Rect) -> bool {
@@ -4584,7 +5008,6 @@ fn layout_part(
                 ));
             }
             let mut binding = object.clone();
-            let first = field.field_spec.as_ref().map_or(1, |s| s.repetition.max(1));
             let rect = &part.rects[i];
             let base = text_box_style(layout, &binding, &[])?;
             // Slide the complete row by the space every cell can give up.
@@ -4593,13 +5016,7 @@ fn layout_part(
             }
             for index in 0..count {
                 let cell = cell_rect(rect, field.num_of_reps < 0, index, count);
-                let spec = binding
-                    .field_obj
-                    .as_mut()
-                    .and_then(|f| f.field_spec.as_mut())
-                    .ok_or_else(|| ReportError::unsupported("A report field has no binding"))?;
-                // report_object checked the range before layout.
-                spec.repetition = first + index as i32;
+                bind_cell(&mut binding, field, index)?;
                 let conditions = active_formats(content, &binding, context, true)?;
                 let style = if conditions.is_empty() {
                     base.clone()
@@ -4763,30 +5180,16 @@ fn layout_part(
         let (lines, conditions, icon) = match value {
             Some((shown, style, conditions)) if text => {
                 let object = part.objects[i].0;
-                let icon = icon_square(object, &bounds, &shown.value);
-                // A label beside an icon starts its side plus 10 points
-                // from the frame's left edge, as in Browse.
-                let label = match &icon {
-                    Some(icon) if !shown.value.is_empty() => Rect {
-                        left: bounds.left + icon.width() + 10.0,
-                        ..bounds.clone()
-                    },
-                    _ => bounds.clone(),
-                };
-                (
-                    prepare_object_text(
-                        layout,
-                        object,
-                        &shown,
-                        &label,
-                        &style,
-                        part.overflow[i],
-                        &conditions,
-                    )?
-                    .0,
-                    conditions,
-                    icon,
-                )
+                let (lines, icon) = label_text_and_icon(
+                    layout,
+                    object,
+                    &shown,
+                    &bounds,
+                    &style,
+                    part.overflow[i],
+                    &conditions,
+                )?;
+                (lines, conditions, icon)
             }
             None if text && checkbox::is_set(part.objects[i].0) => {
                 let (lines, conditions) = checkbox::prepare(
@@ -5003,28 +5406,16 @@ fn portal_rows(
                         true => content.text_with_fields(object, context)?,
                         false => ReportText::default(),
                     };
-                    let icon = icon_square(object, &bounds, &shown.value);
-                    let label = match &icon {
-                        Some(icon) if !shown.value.is_empty() => Rect {
-                            left: bounds.left + icon.width() + 10.0,
-                            ..bounds.clone()
-                        },
-                        _ => bounds.clone(),
-                    };
-                    (
-                        prepare_object_text(
-                            layout,
-                            object,
-                            &shown,
-                            &label,
-                            &style,
-                            part.overflow[j],
-                            &conditions,
-                        )?
-                        .0,
-                        conditions,
-                        icon,
-                    )
+                    let (lines, icon) = label_text_and_icon(
+                        layout,
+                        object,
+                        &shown,
+                        &bounds,
+                        &style,
+                        part.overflow[j],
+                        &conditions,
+                    )?;
+                    (lines, conditions, icon)
                 }
                 _ => (Vec::new(), Vec::new(), None),
             };
@@ -5143,6 +5534,112 @@ pub(crate) fn objects_refusal(
     report_objects(layout, paper, &chosen_panels(layout, content)).err()
 }
 
+/// Why no page of `plan` can be prepared, known before any record is read:
+/// [`objects_refusal`], or an object that every page prints and whose field
+/// bindings [`binding_refusal`] refuses whatever the record. `origin` is the
+/// layout's occurrence, and `schema` the one its content reads fields in.
+/// What some page may leave out is left to the pages that read it: an
+/// object in a part some page does not place, or places only a piece of; in
+/// a portal's rows; or where a hide condition can leave it out.
+pub(crate) fn plan_refusal(
+    layout: &Layout,
+    plan: &ReportPlan,
+    origin: u64,
+    schema: &om_data::host::CalcSchema,
+    content: &mut impl ReportContent,
+) -> Option<ReportError> {
+    let objects = match report_objects(layout, &plan.paper, &chosen_panels(layout, content)) {
+        Ok(objects) => objects,
+        Err(error) => return Some(error),
+    };
+    if plan.pages.is_empty() {
+        return None;
+    }
+    // A body piece prints only the objects it reaches (`prepare_page`).
+    let whole_on_every_page: Vec<bool> = (0..layout.parts.len())
+        .map(|part| {
+            plan.pages.iter().all(|page| {
+                page.iter().any(|p| p.part == part)
+                    && page
+                        .iter()
+                        .all(|p| p.part != part || p.body_offset.is_none())
+            })
+        })
+        .collect();
+    for (object, _, part) in &objects {
+        if !whole_on_every_page[*part] || !read_where_placed(layout, object) {
+            continue;
+        }
+        let refused = part_group(&layout.parts[*part])
+            .and_then(|group| binding_refusal(object, origin, schema, group));
+        if let Err(error) = refused {
+            return Some(error);
+        }
+    }
+    None
+}
+
+/// Whether [`layout_part`] reads printed `object`'s text wherever its part
+/// is placed whole: a text, field or button object that shows its label,
+/// not in a portal's rows, and without a hide condition of its own or a
+/// container's. Containers are followed at most as many levels as the
+/// layout has objects, so a cycle ends.
+fn read_where_placed(layout: &Layout, object: &LayoutObject) -> bool {
+    if !matches!(
+        object.kind(),
+        ObjectKind::Text | ObjectKind::Field | ObjectKind::Button
+    ) || !object.shows_label()
+    {
+        return false;
+    }
+    let mut at = Some(object);
+    for _ in 0..=layout.objects.objects.len() {
+        let Some(object) = at else {
+            return true;
+        };
+        if object.calcs.hide.is_some() || object.kind() == ObjectKind::Portal {
+            return false;
+        }
+        at = object.parent.and_then(|id| layout.objects.get(id));
+    }
+    false
+}
+
+/// Why `object`'s text is refused on every record, whatever its values: the
+/// checks [`object_text`] makes, in each repetition cell of a field showing
+/// several, and for each field it shows the checks a report's content makes
+/// before reading its value: [`field_def`], and in sub-summary part
+/// `group` [`group_summary`].
+fn binding_refusal(
+    object: &LayoutObject,
+    origin: u64,
+    schema: &om_data::host::CalcSchema,
+    group: Option<BreakField>,
+) -> Result<(), ReportError> {
+    let check = |binding: &LayoutObject| {
+        object_text(binding, origin, schema, |piece| {
+            if let Piece::Field(field) = piece {
+                let def = field_def(schema, field, binding)?;
+                // A container prints its data, read apart.
+                if def.value_type != om_data::calc::ValueType::Container {
+                    group_summary(def, field, origin, group)?;
+                }
+            }
+            Ok(String::new())
+        })
+        .map(drop)
+    };
+    let Some(field) = repeated_field(object) else {
+        return check(object);
+    };
+    let mut binding = object.clone();
+    for index in 0..field.num_of_reps.unsigned_abs() {
+        bind_cell(&mut binding, field, index)?;
+        check(&binding)?;
+    }
+    Ok(())
+}
+
 /// Prepare only the selected physical page. The callback receives both the
 /// found-set record position and the actual physical page. Both backends
 /// consume this scene, including root stacking, sliding, text wrapping and
@@ -5208,7 +5705,11 @@ pub(crate) fn prepare_page(
     // background (style object type 20), then draws the parts over it
     // (layout-model.md 4.3, measured in its PDFs).
     let mut parts = Vec::new();
-    parts.extend(fill_part(area.clone(), layout.background_style(1, 1)));
+    parts.extend(fill_part(
+        area.clone(),
+        layout.background_style(1, 1),
+        Vec::new(),
+    ));
     // Each part's slide geometry once per page, not per placement.
     let mut part_cache: BTreeMap<usize, PartObjects<'_, '_>> = BTreeMap::new();
     // Where the fills of the parts that header captions reach go, and
@@ -5267,7 +5768,20 @@ pub(crate) fn prepare_page(
             },
             style: placement_style(layout, part, placement.record)?,
             objects: Vec::new(),
+            images: Vec::new(),
         };
+        // The part's image fill spans the whole part, of which a body piece
+        // shows a piece.
+        let mut whole = prepared.bounds.clone();
+        if let Some(offset) = placement.body_offset {
+            whole.top -= offset;
+            whole.bottom = whole.top + part.height;
+        }
+        let sampling = pictures.sampling(plan.paper.scale);
+        prepared.images =
+            pictures.fill_images(layout, &prepared.style, &whole, sampling, || {
+                "a report part".into()
+            })?;
         if let Some(offset) = placement.body_offset {
             // A page break is not a border of the body. The plan puts each
             // later piece on the next page.
@@ -5289,7 +5803,10 @@ pub(crate) fn prepare_page(
         // part the captions reach behind the first of them.
         if let Some((index, lowest)) = &mut captions {
             if placement.top < *lowest - SLIDE_EPSILON {
-                if let Some(fill) = fill_part(prepared.bounds.clone(), prepared.style.clone()) {
+                let images = std::mem::take(&mut prepared.images);
+                if let Some(fill) =
+                    fill_part(prepared.bounds.clone(), prepared.style.clone(), images)
+                {
                     parts.insert(*index, fill);
                     *index += 1;
                     prepared.style.background = None;
@@ -5330,6 +5847,7 @@ pub(crate) fn prepare_page(
                     radius,
                     icon: None,
                     line: None,
+                    images: Vec::new(),
                 });
                 continue;
             }
@@ -5443,6 +5961,12 @@ pub(crate) fn prepare_page(
                     let picture = pictures.icon(layout, object, button.library_key, tint, side)?;
                     Some((picture, square))
                 }
+                // Padding that leaves the icon no room prints none, but a
+                // missing or undecodable icon still refuses the report.
+                (None, Some(button)) if button.library_key != 0 => {
+                    pictures.icon(layout, object, button.library_key, None, 1)?;
+                    None
+                }
                 _ => None,
             };
             let line =
@@ -5456,13 +5980,24 @@ pub(crate) fn prepare_page(
             // previewing (Claris, "Showing field borders and fill for the
             // current record"; FileMaker Pro 26, #263, #536). Its box keeps
             // the borders' inset, and a container keeps its picture.
-            let mut style = style;
+            // A turned button's frame sides turn with it, as in Browse.
+            let mut style = LabelTurn::frame(object, &style).into_owned();
             if object.kind() == ObjectKind::Text {
                 crate::document::omit_unstyled_borders(&mut style);
+            } else if object.kind() == ObjectKind::Portal {
+                style.border_style = style.portal_line_styles();
             } else if object.kind() == ObjectKind::Field && delineates_current_record_only(layout) {
                 style.border_width = [None; 4];
                 style.background = None;
+                style.background_images = None;
             }
+            // Browse draws no image fill on a line or an oval.
+            let images = match object.kind() {
+                ObjectKind::Line | ObjectKind::Oval => Vec::new(),
+                _ => pictures.fill_images(layout, &style, &bounds, sampling, || {
+                    format!("report object {}", object.id)
+                })?,
+            };
             let item = ReportObject {
                 kind: object.kind(),
                 turn: LabelTurn::read(object).unwrap_or_default(),
@@ -5477,6 +6012,7 @@ pub(crate) fn prepare_page(
                 radius,
                 icon,
                 line,
+                images,
             };
             // Pro left the ink of header labels below the header, under the
             // first body row's fields (layout-model.md 4.3). Every other part
@@ -5508,11 +6044,13 @@ pub(crate) fn prepare_page(
                     },
                     style: ResolvedStyle::default(),
                     objects: std::iter::once(item).chain(caption).collect(),
+                    images: Vec::new(),
                 });
                 prepared = ReportPart {
                     bounds,
                     style: ResolvedStyle::default(),
                     objects: Vec::new(),
+                    images: Vec::new(),
                 };
             } else {
                 prepared.objects.push(item);
@@ -5546,6 +6084,7 @@ pub(crate) fn prepare_page(
                     ..area.clone()
                 },
                 layout.part_style(body, 1, 1),
+                Vec::new(),
             );
             // Like a part's fill, behind header captions that reach it.
             match captions {
@@ -5636,17 +6175,24 @@ fn placement_style(
     Ok(style)
 }
 
-/// A part with no objects that only fills `bounds` with `style`'s fill,
-/// without its borders; `None` when the style has no fill.
-fn fill_part(bounds: Rect, style: ResolvedStyle) -> Option<ReportPart> {
-    let background = style.background?;
+/// A part with no objects that only fills `bounds` with `style`'s fill
+/// and `images`, without its borders; `None` when it has neither.
+fn fill_part(
+    bounds: Rect,
+    style: ResolvedStyle,
+    images: Vec<(Arc<Picture>, Rect)>,
+) -> Option<ReportPart> {
+    if style.background.is_none() && images.is_empty() {
+        return None;
+    }
     Some(ReportPart {
         bounds,
         style: ResolvedStyle {
-            background: Some(background),
+            background: style.background,
             ..Default::default()
         },
         objects: Vec::new(),
+        images,
     })
 }
 
@@ -5795,11 +6341,14 @@ const FILE_GLYPH: [&[(f64, f64)]; 2] = [
 ];
 
 /// A picture's resource index in the document: each distinct picture is
-/// embedded once, however many objects and pages show it.
+/// embedded once, however many objects and pages show it, also a container
+/// picture decoded again after its cache let it go ([`ContainerCache`]).
 fn image_index(images: &mut Vec<Arc<Picture>>, picture: &Arc<Picture>) -> usize {
     images
         .iter()
-        .position(|p| Arc::ptr_eq(p, picture))
+        .position(|p| {
+            Arc::ptr_eq(p, picture) || (p.container.is_some() && p.container == picture.container)
+        })
         .unwrap_or_else(|| {
             images.push(picture.clone());
             images.len() - 1
@@ -5823,7 +6372,8 @@ fn encode_page(
         c.save_state();
         pdf_rect(&mut c, &part.bounds, h);
         c.clip_nonzero().end_path();
-        box_style(&mut c, &part.bounds, h, &part.style, 0.0, alphas)?;
+        let painted = (&part.style, part.images.as_slice());
+        box_style(&mut c, &part.bounds, h, painted, 0.0, images, alphas)?;
         for object in &part.objects {
             if let Some(clip) = &object.row_clip {
                 c.save_state();
@@ -5894,14 +6444,16 @@ fn encode_page(
                     }
                 }
                 ObjectKind::Graphic => {
-                    box_style(&mut c, r, h, style, object.radius, alphas)?;
+                    let painted = (style, object.images.as_slice());
+                    box_style(&mut c, r, h, painted, object.radius, images, alphas)?;
                     let picture = object.picture.as_ref().ok_or_else(|| {
                         ReportError::unsupported("A report picture was not prepared")
                     })?;
                     draw_picture(&mut c, r, h, images, picture);
                 }
                 _ => {
-                    box_style(&mut c, r, h, style, object.radius, alphas)?;
+                    let painted = (style, object.images.as_slice());
+                    box_style(&mut c, r, h, painted, object.radius, images, alphas)?;
                     if let (Some(picture), Some([clip, image])) = (&object.picture, &object.placed)
                     {
                         let name = image_name(image_index(images, picture));
@@ -5952,23 +6504,25 @@ fn encode_page(
                             close(&mut c, opened);
                         }
                     }
+                    // A turned button's icon turns in its square.
                     if let Some((icon, square)) = &object.icon {
+                        let turned = object.turn != LabelTurn::Upright;
+                        if turned {
+                            let x = ((square.left + square.right) / 2.0) as f32;
+                            let y = (h - (square.top + square.bottom) / 2.0) as f32;
+                            c.save_state().transform(pdf_turn(object.turn, x, y));
+                        }
                         draw_picture(&mut c, square, h, images, icon);
+                        if turned {
+                            c.restore_state();
+                        }
                     }
                     // PDF y increases upwards. Turn the entire text layer
                     // about its frame, including clipping and decorations.
                     if object.turn != LabelTurn::Upright {
                         let x = ((r.left + r.right) / 2.0) as f32;
                         let y = (h - (r.top + r.bottom) / 2.0) as f32;
-                        let sign = object.turn.angle().signum();
-                        c.save_state().transform([
-                            0.0,
-                            -sign,
-                            sign,
-                            0.0,
-                            x - sign * y,
-                            y + sign * x,
-                        ]);
+                        c.save_state().transform(pdf_turn(object.turn, x, y));
                     }
                     for line in &object.text {
                         // An empty line (a blank paragraph) draws nothing,
@@ -6079,10 +6633,33 @@ pub fn render_pdf_with(
     breaks: &[BreakGroups],
     content: &mut impl ReportContent,
 ) -> Result<PdfReport, ReportError> {
-    render_pdf_viewed(layout, records, paper, breaks, content, PdfView::default())
+    render_pdf_viewed(
+        layout,
+        records,
+        paper,
+        breaks,
+        content,
+        PdfView::default(),
+        PdfPage::default(),
+    )
 }
 
-/// [`render_pdf_with`], opening on `view`.
+/// What a PDF page is at a Page Setup scale other than 100%. At 100% both
+/// are the sheet, byte for byte.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum PdfPage {
+    /// Save Records as PDF's: the page in layout points, the sheet divided
+    /// by the scale in the page's orientation, with the layout drawn at its
+    /// own size, as FileMaker Pro 26 writes it (file-format.md 3.8, #954).
+    #[default]
+    Layout,
+    /// Print's: the sheet, with the layout drawn on it at the scale, since
+    /// the printer prints the PDF at its actual size. How FileMaker Pro
+    /// prints at a scale is unmeasured.
+    Sheet,
+}
+
+/// [`render_pdf_with`], opening on `view`, its pages `page`.
 pub fn render_pdf_viewed(
     layout: &Layout,
     records: usize,
@@ -6090,8 +6667,22 @@ pub fn render_pdf_viewed(
     breaks: &[BreakGroups],
     content: &mut impl ReportContent,
     view: PdfView,
+    page: PdfPage,
 ) -> Result<PdfReport, ReportError> {
     let plan = plan_report_with(layout, records, paper, breaks, content)?;
+    // Every page decodes and embeds a library picture once, by document.
+    render_planned(layout, plan, content, view, page, &Pictures::default())
+}
+
+/// [`render_pdf_viewed`] of `plan`, its pictures decoded in `pictures`.
+pub(crate) fn render_planned(
+    layout: &Layout,
+    plan: ReportPlan,
+    content: &mut impl ReportContent,
+    view: PdfView,
+    page: PdfPage,
+    pictures: &Pictures,
+) -> Result<PdfReport, ReportError> {
     let mut pdf = Pdf::new();
     // OpenMaker's mark, which appending to a PDF looks for (`pdf_worker::MARKER`).
     pdf.set_binary_marker(om_data::calc::functions::pdf_worker::MARKER);
@@ -6110,21 +6701,29 @@ pub fn render_pdf_viewed(
     }
     catalog.finish();
     let mut maps: [BTreeMap<u16, char>; ReportFace::ALL.len()] = Default::default();
-    // Every page decodes and embeds a library picture once, by document.
-    let pictures = Pictures::default();
-    let mut images = Vec::new();
+    let mut images: Vec<Arc<Picture>> = Vec::new();
+    // The container pictures' indices in `images` by key, and the pictures
+    // embedded before the end.
+    let mut containers = BTreeMap::new();
+    let mut embedded = BTreeSet::new();
     let image_ref = |index: usize| Ref::new(20 + (plan.pages.len() + index) as i32 * 2);
     let h = plan.paper.height;
-    // Pages are drawn in layout points; Page Setup's scale maps them onto
-    // the sheet, which is the media box.
-    let (sheet_width, sheet_height) = plan.paper.sheet();
-    let scale = plan.paper.scale as f32;
+    // Pages are drawn in layout points. Save Records as PDF's media box is
+    // the page in layout points; Print's is the sheet, onto which Page
+    // Setup's scale maps the page.
+    let (media_width, media_height, scale) = match page {
+        PdfPage::Layout => (plan.paper.width, plan.paper.height, 1.0),
+        PdfPage::Sheet => {
+            let (width, height) = plan.paper.sheet();
+            (width, height, plan.paper.scale as f32)
+        }
+    };
     // Each page's pictures and opacities; the page dictionaries follow the
     // streams, once every picture (and so the first free object) is known.
     let mut resources = Vec::with_capacity(plan.pages.len());
     for index in 0..plan.pages.len() {
         let stream = Ref::new(21 + index as i32 * 2);
-        let scene = prepare_page(layout, &plan, index, &pictures, content)?;
+        let scene = prepare_page(layout, &plan, index, pictures, content)?;
         let mut alphas = BTreeSet::new();
         let mut bytes = Vec::new();
         if scale != 1.0 {
@@ -6135,18 +6734,45 @@ pub fn render_pdf_viewed(
             // `finish` ends without it.
             bytes.push(b'\n');
         }
+        let known = images.len();
         bytes.extend(encode_page(&scene, h, &mut maps, &mut images, &mut alphas)?);
         pdf.stream(stream, &bytes);
-        let used: BTreeSet<usize> = scene
-            .parts
-            .iter()
-            .flat_map(|part| &part.objects)
-            .flat_map(|object| {
-                (object.picture.iter()).chain(object.icon.iter().map(|(icon, _)| icon))
-            })
+        let used: BTreeSet<usize> = (scene.pictures())
             .map(|picture| image_index(&mut images, picture))
             .collect();
         resources.push((used, alphas));
+        for (index, picture) in images.iter().enumerate().skip(known) {
+            if let Some(key) = picture.container {
+                containers.insert(key, index);
+            }
+        }
+        // A picture the pictures' cache let go past its budget
+        // ([`ContainerCache`]) that only `images` still holds is embedded
+        // now and its samples freed; a later page that shows it again uses
+        // that image ([`image_index`]). The others wait for the end, as
+        // every picture of a document within the budget does.
+        drop(scene);
+        let gone = pictures.1.borrow_mut().take_gone();
+        for key in gone {
+            let Some(&index) = containers.get(&key) else {
+                continue;
+            };
+            if embedded.contains(&index) {
+                continue;
+            }
+            if let Some(picture) = Arc::get_mut(&mut images[index]) {
+                embed_picture(&mut pdf, image_ref(index), picture)?;
+                picture.rgba = Vec::new();
+                embedded.insert(index);
+            }
+        }
+        #[cfg(test)]
+        pictures.1.borrow_mut().writer_only.push(
+            (images.iter())
+                .filter(|picture| Arc::strong_count(picture) == 1)
+                .map(|picture| picture.rgba.len())
+                .sum(),
+        );
     }
     // One graphics state object per opacity the document uses, after the
     // pictures' objects (each picture takes two).
@@ -6181,8 +6807,8 @@ pub fn render_pdf_viewed(
             .media_box(pdf_writer::Rect::new(
                 0.0,
                 0.0,
-                sheet_width as f32,
-                sheet_height as f32,
+                media_width as f32,
+                media_height as f32,
             ))
             .contents(stream);
         let mut resources = page.resources();
@@ -6217,7 +6843,9 @@ pub fn render_pdf_viewed(
         embed(&mut pdf, face, font_ref(face), &maps[face.index()]);
     }
     for (index, picture) in images.iter().enumerate() {
-        embed_picture(&mut pdf, image_ref(index), picture)?;
+        if !embedded.contains(&index) {
+            embed_picture(&mut pdf, image_ref(index), picture)?;
+        }
     }
     Ok(PdfReport {
         plan,
@@ -6758,6 +7386,62 @@ pub(crate) mod tests {
             ..Default::default()
         })
     }
+    /// A frame rounded to 10 points with a 2-point orange border, whose
+    /// style alone fills it with library image `key` (a `background-image`
+    /// layer, style properties 1, 32-35, 28-31, 20-23 and 24-27).
+    pub(crate) fn image_filled(key: u8) -> Option<ObjectStyle> {
+        let mut properties = vec![Property {
+            id: 1,
+            other: vec![om_layout::RawField {
+                number: 18,
+                value: om_layout::RawValue::Bytes(vec![0x18, key]),
+            }],
+            ..Default::default()
+        }];
+        let points = |value| {
+            Some(om_layout::Length {
+                value,
+                unit: 6,
+                ..Default::default()
+            })
+        };
+        for side in 0..4 {
+            properties.extend([
+                Property {
+                    id: 32 + side,
+                    length: points(10.0),
+                    ..Default::default()
+                },
+                Property {
+                    id: 28 + side,
+                    length: points(2.0),
+                    ..Default::default()
+                },
+                Property {
+                    id: 20 + side,
+                    color: Some(ORANGE),
+                    ..Default::default()
+                },
+                Property {
+                    id: 24 + side,
+                    int: Some(5),
+                    ..Default::default()
+                },
+            ]);
+        }
+        Some(ObjectStyle {
+            local_styles: Some(StyleSet {
+                components: vec![om_layout::style::ComponentStyle {
+                    component: 1,
+                    state: 1,
+                    properties,
+                    ..Default::default()
+                }],
+                ..Default::default()
+            }),
+            ..Default::default()
+        })
+    }
     fn at(left: f64, top: f64, width: f64, height: f64) -> Option<Rect> {
         Some(Rect {
             left,
@@ -6785,7 +7469,8 @@ pub(crate) mod tests {
     /// Add pictures to a layout with the PDF fixture's header (0-80), body
     /// (80-220) and footer (220-260). The header stacks a green frame, the
     /// PNG, a label and an orange patch; storage order is the reverse of that
-    /// root order. Each body repeats the JPEG; the footer repeats the PNG.
+    /// root order. Each body repeats the JPEG, and beside it a rounded frame
+    /// whose style alone fills it with the JPEG; the footer repeats the PNG.
     pub(crate) fn add_pictures(layout: &mut Layout) {
         let label = LayoutObject {
             id: 42,
@@ -6812,6 +7497,13 @@ pub(crate) mod tests {
                 ..Default::default()
             },
             picture(44, JPEG_KEY, at(360.0, 172.0, 120.0, 36.0)),
+            LayoutObject {
+                id: 46,
+                object_type: 5,
+                bounds: at(488.0, 172.0, 44.0, 36.0),
+                style: image_filled(JPEG_KEY as u8),
+                ..Default::default()
+            },
             picture(45, PNG_KEY, at(320.0, 228.0, 72.0, 18.0)),
         ];
         for (index, (key, format, data)) in extra_pictures().into_iter().enumerate() {
@@ -6865,6 +7557,16 @@ pub(crate) mod tests {
                 ("JPEG bottom left", 390.9, 120.1, [30, 30, 220], 40),
                 ("JPEG top right", 450.9, 102.1, [230, 210, 40], 40),
                 ("JPEG bottom right", 450.9, 120.1, [20, 20, 20], 40),
+                ("image fill top left", 498.0, 100.0, [220, 30, 30], 40),
+                ("image fill bottom right", 524.0, 120.0, [20, 20, 20], 40),
+                (
+                    "border over the image fill",
+                    489.0,
+                    114.0,
+                    [255, 127, 0],
+                    14,
+                ),
+                ("image fill clipped at a corner", 489.5, 93.5, [255; 3], 14),
             ],
             PartKind::Footer => &[
                 ("footer transparent PNG", 329.0, 12.5, [255, 255, 255], 14),

@@ -1078,6 +1078,8 @@ pub(crate) struct ServerHost {
     /// The data files the session has open ([`files`]), closed when it
     /// ends.
     data_files: files::DataFiles,
+    #[cfg(windows)]
+    temporary: files::Temporary,
     /// Each table's record rules, read when the session first writes to it.
     plans: HashMap<u64, Result<Arc<RecordPlan>, DataError>>,
     /// How deep unstored calculations and summaries are being read inside
@@ -1158,6 +1160,8 @@ impl ServerHost {
             control: Control::unlimited(),
             calc_limits: SCRIPT_CALC_LIMITS,
             data_files: files::DataFiles::default(),
+            #[cfg(windows)]
+            temporary: files::Temporary::default(),
             plans: HashMap::new(),
             reading: Cell::new(0),
             pending: containers::Pending::default(),
@@ -3022,17 +3026,21 @@ impl ServerHost {
             // spelling too. When the rules refuse only it (`13:30:00` past
             // five characters, or not the spelling a field's value list
             // holds), the field keeps the given text, but only when that
-            // text is the same value under the same index key: else the
-            // stored spelling's refusal is Set Field's. A number set into
-            // a time is seconds, its text hours (calc-values.md 4.4, 4.6);
-            // `1/2/26` is no date to the value index, so Find would miss
-            // it. Inferred: FileMaker is unmeasured here
+            // text is the same value under the same index key, as the
+            // desktop decides it (`rules::same_typed_value`, read in the
+            // file's locale on the day the script's calculations use):
+            // else the stored spelling's refusal is Set Field's. A number
+            // set into a time is seconds, its text hours (calc-values.md
+            // 4.4, 4.6); `1/2/26` is no date to the value index, so Find
+            // would miss it. Inferred: FileMaker is unmeasured here
             // (script-runtime.md 13.21,
             // [#2002](https://github.com/OpenMaker-Dev/openmaker/issues/2002)).
             if refused.is_none() {
                 if let Some(text) = stored.clone().filter(|text| *text != entered) {
                     refused = self.entry_refusal(at, &text)?;
-                    if refused.is_some() && self.same_value(def.data_type, &entered, &text) {
+                    if refused.is_some()
+                        && rules::same_typed_value(ty, &entered, &text, &self.locale, self.today)
+                    {
                         refused = None;
                         stored = Some(entered);
                     }
@@ -3143,35 +3151,6 @@ impl ServerHost {
             }
         }
         Ok(None)
-    }
-
-    /// Whether `given` and `stored`, two spellings of a value set into a
-    /// field of `data_type`, read back as the same date, time or timestamp
-    /// (calc-values.md 4.4, 4.6) and have the same value-index keys
-    /// (query-program.md 7.3), so that a calculation and a find see the
-    /// given one as they would the stored one. Other types: false.
-    fn same_value(&self, data_type: DataType, given: &str, stored: &str) -> bool {
-        fn same<T: PartialEq>(
-            read: impl Fn(&Value) -> Result<Option<T>, CalcError>,
-            (a, b): (&Value, &Value),
-        ) -> bool {
-            matches!((read(a), read(b)), (Ok(Some(a)), Ok(Some(b))) if a == b)
-        }
-        let cx = self.cx();
-        let ty = values::value_type(data_type);
-        let both = (
-            &values::from_text(ty, given, &cx),
-            &values::from_text(ty, stored, &cx),
-        );
-        let read = match ty {
-            ValueType::Date => same(|v| v.to_date(&cx), both),
-            ValueType::Time => same(|v| v.to_time(&cx), both),
-            ValueType::Timestamp => same(|v| v.to_timestamp(&cx), both),
-            _ => false,
-        };
-        let order = self.locale.date_order;
-        let keys = |text| om_query::keys::typed_value_keys(data_type, text, order);
-        read && !keys(stored).is_empty() && keys(given) == keys(stored)
     }
 
     fn value_of(&self, field: FieldRef) -> HostResult<Value> {
@@ -3377,9 +3356,12 @@ impl ServerHost {
                     if self.aborted() {
                         return Err(canceled());
                     }
-                    Ok(self
-                        .read_field(occurrence, record, evaluated[i].0, 1)
-                        .unwrap_or_else(|_| Value::invalid()))
+                    // A stop inside the calculation ends the find; any
+                    // other error tests `?`.
+                    match self.read_field(occurrence, record, evaluated[i].0, 1) {
+                        Err(e) if e == CalcError::CANCELED => Err(canceled()),
+                        read => Ok(read.unwrap_or_else(|_| Value::invalid())),
+                    }
                 },
             )?;
             matched = kept.into_iter().collect();
@@ -5704,7 +5686,7 @@ impl FieldSteps for ServerHost {
         }
         // A write may have changed the original record's join key, even
         // if a later write failed.
-        self.revalidate_portal();
+        let _ = self.revalidate_portal();
         result
     }
 }
@@ -5723,7 +5705,7 @@ impl ServerHost {
             return Err(ErrorCode::CANCELED.into());
         }
         self.open_current()?;
-        self.revalidate_portal();
+        let _ = self.revalidate_portal();
         let value = match with {
             Replacement::CurrentContents => current.cloned().unwrap_or_else(Value::empty_text),
             Replacement::Serial {
@@ -6307,7 +6289,7 @@ impl ServerHost {
     fn resume_window(&mut self, window: Parked) {
         self.unpark(window);
         self.prune_found_set();
-        self.revalidate_portal();
+        let _ = self.revalidate_portal();
     }
 }
 

@@ -1209,6 +1209,43 @@ fn the_insert_menu_puts_its_text_at_the_insertion_point() {
     assert!(app.state().error().is_none(), "{:?}", app.state().error());
 }
 
+/// The step reads the caret after the first edit and leaves it after
+/// the date for the second edit, all within the original word.
+#[test]
+fn current_date_keeps_its_place_between_edits_in_one_frame() {
+    let mut provider = DocumentProvider::new(false);
+    provider.writable = true;
+    provider.capabilities = Some(RecordCapabilities {
+        update: true,
+        prepare_edit: true,
+        ..Default::default()
+    });
+    let mut app = open_provider(provider);
+    common::text_field(&app, "Family").focus();
+    app.run_steps(2);
+    app.key_press(egui::Key::End);
+    app.key_press(egui::Key::ArrowLeft);
+    app.run_steps(2);
+    app.input_mut().events.extend([
+        egui::Event::Text("x".into()),
+        egui::Event::Key {
+            key: egui::Key::Minus,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::COMMAND,
+        },
+        egui::Event::Text("y".into()),
+    ]);
+    let family = |app: &common::App| common::text_field(app, "Family").value().unwrap();
+    common::wait_until(&mut app, "the date and both edits", |app| {
+        let text = family(app);
+        text.contains('y') && text.chars().any(|c| c.is_ascii_digit()) && app.state().is_settled()
+    });
+    let text = family(&app);
+    assert!(text.starts_with("Masox") && text.ends_with("yn"), "{text}");
+}
+
 /// An Insert shortcut that shares a frame with Tab leaves both fields
 /// alone. Command-minus still belongs to Insert in that frame.
 #[test]
@@ -2032,6 +2069,27 @@ fn a_list_layout_repeats_the_body_and_fetches_as_it_scrolls() {
         "header is not repeated"
     );
     app.get_by_label("Client 1").hover();
+    app.step();
+    // A short trackpad flick can arrive in a single pass. The end must
+    // leave both moves in the list and still end the gesture.
+    let top = app.get_by_label("Client 5").rect().top();
+    let trackpad = |phase, dy| egui::Event::MouseWheel {
+        unit: egui::MouseWheelUnit::Point,
+        delta: egui::vec2(0.0, dy),
+        modifiers: egui::Modifiers::NONE,
+        phase,
+        source: egui::MouseWheelSource::Trackpad,
+    };
+    app.input_mut().events.extend([
+        trackpad(egui::TouchPhase::Start, 0.0),
+        trackpad(egui::TouchPhase::Move, -10.0),
+        trackpad(egui::TouchPhase::Move, -12.0),
+        trackpad(egui::TouchPhase::End, 0.0),
+    ]);
+    app.run_steps(3);
+    assert_eq!(top - app.get_by_label("Client 5").rect().top(), 22.0);
+    assert!(!app.ctx.input(|i| i.is_scrolling()));
+
     app.event(egui::Event::MouseWheel {
         unit: egui::MouseWheelUnit::Point,
         delta: egui::vec2(0.0, -1600.0),
@@ -2373,12 +2431,18 @@ fn conditional_color_overrides_character_colors_but_not_placeholders() {
     common::wait_until(&mut empty, "placeholder", |app| {
         rendered_text(app, "Given name").is_some()
     });
-    assert!(rendered_text(&empty, "Given name")
-        .unwrap()
-        .job
-        .sections
-        .iter()
-        .all(|section| section.format.color != Color32::GREEN));
+    let placeholder_color = |app: &common::App| {
+        rendered_text(app, "Given name").unwrap().job.sections[0]
+            .format
+            .color
+    };
+    let at_rest = placeholder_color(&empty);
+    assert_ne!(at_rest, Color32::GREEN);
+    // With the keyboard, the empty field's editor keeps the placeholder in
+    // its placeholder style's color, not egui's hint color.
+    common::text_field(&empty, "Given").focus();
+    empty.run_steps(4);
+    assert_eq!(placeholder_color(&empty), at_rest);
 }
 
 #[test]

@@ -202,8 +202,7 @@ enum Save {
 /// encoder writes may differ, even the printable size alone, which an
 /// edit below the sheet's f32 step changes, and it is written. A setup
 /// read back from its f32s is not compared with a new encoding of it: that
-/// is what tells a small edit apart. FileMaker Pro's A4 (595 x 842) is not
-/// OpenMaker's (595.28 x 841.89).
+/// is what tells a small edit apart.
 fn plan_save(stored: Option<&[u8]>, paper: &PaperSettings) -> Save {
     let value = paper.common_format();
     if stored == Some(&value[..]) {
@@ -258,25 +257,29 @@ mod tests {
         assert_ne!(before, after);
         assert_eq!(written(Some(&before), &edited), Some(after));
         // Unchanged: a setup this session saved, accepted again; and the
-        // file's own setup read and not edited, FileMaker Pro's A4 (#876's
-        // run L), whose 41-point bottom margin OpenMaker would not encode.
+        // file's own setup read and not edited, here one whose printer
+        // margins are not the ones OpenMaker encodes.
         let a4 = PaperSettings {
-            width: 595.2756,
-            height: 841.8898,
+            width: 595.0,
+            height: 842.0,
             orientation: Orientation::Landscape,
             scale: 0.5,
         };
         assert_eq!(written(Some(&a4.common_format()), &a4), None);
-        let pro: &[u8] = b"Comm\x00\x00\x00\x1d\x00\x3f\x80\x00\x00\xc1\x90\x00\x00\xc1\x90\x00\x00\x44\x10\x40\x00\x44\x4e\x00\x00\x44\x0b\xc0\x00\x44\x43\xc0\x00";
-        let read = Settings::restored(pro).unwrap().paper;
-        assert_ne!(read.common_format()[..], *pro);
-        assert_eq!(written(Some(pro), &read), None);
-        // OpenMaker's A4 is not Pro's.
-        let pro_a4 = PaperSettings {
-            width: 595.0,
-            height: 842.0,
+        let stored = crate::page_setup::tests::A4;
+        let read = Settings::restored(stored).unwrap().paper;
+        assert_ne!(read.common_format()[..], stored[..37]);
+        assert_eq!(written(Some(stored), &read), None);
+        // The exact ISO A4 an earlier OpenMaker saved shows as A4; choosing
+        // A4 over it saves FileMaker Pro's.
+        let iso_a4 = PaperSettings {
+            width: 595.2756,
+            height: 841.8898,
             ..a4.clone()
         };
-        assert!(written(Some(&pro_a4.common_format()), &a4).is_some());
+        assert_eq!(
+            written(Some(&iso_a4.common_format()), &a4),
+            Some(a4.common_format())
+        );
     }
 }
