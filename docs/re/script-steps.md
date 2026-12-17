@@ -2353,12 +2353,11 @@ data file steps' included, as follows:
   specific match wins. `..` before the folder is not resolved (such a path
   is refused).
 - The rest is walked beneath the folder's open handle a name at a time
-  with `openat` and `O_NOFOLLOW`. A symbolic link anywhere below the
+  with `openat` and `O_NOFOLLOW` on Unix. A symbolic link anywhere below the
   folder is refused, dangling or not, so the walk never leaves the
   folder; `..` returns to a folder already walked and is refused at the
-  folder itself. What is opened is what was checked: no path text is
-  looked up again. `openat2`'s `RESOLVE_BENEATH` gives the same on Linux
-  only; one walk serves Linux and macOS (through `rustix`).
+  folder itself. Reads check the handle they use. Linux and macOS
+  share the same walk through `rustix`.
 - An import opens a regular file with a single link (`O_NONBLOCK`, so a
   pipe never blocks the session). A file with another link is refused
   like one outside (error 100): whoever can write in Documents could link
@@ -2370,11 +2369,25 @@ data file steps' included, as follows:
   contents and the destination is never half written. It is not synced
   (as the earlier `std::fs::write` was not): a sync took about a second
   per file on the development machine.
-- The temporary folder (`OpenMaker-S<session>` in the system's temporary
+- On Windows, the equivalent walk opens each child relative to the held
+  folder and refuses reparse points. The same drive path can be written
+  `file:/C:/...` or `filewin:/C:/...`. A native drive path also works
+  with or without the scheme, with either slash direction. The two Get
+  functions use a leading slash and forward slashes, even when Windows
+  gave the host a verbatim drive path. Only the trusted roots lose that
+  prefix. A script cannot supply it. A relative path is temporary. Stream
+  names, UNC paths and device paths are refused. Renames keep the resolved
+  ancestors open against moves and verify the parent by volume and file
+  index. These are OpenMaker choices. Path spellings follow the desktop
+  convention, unverified against FileMaker Server on Windows.
+- On Unix the temporary folder (`OpenMaker-S<session>` in the system's temporary
   directory, one per script session with a random id) is made 0700 and
   used only when it is a directory of the server's user, never through a
   link; at the session's end it is removed only on the same condition.
   Files and folders a step writes in it are made 0600 and 0700.
+  On Windows a session exclusively creates its folder with a protected,
+  inheritable owner-only access list. It keeps the folder handle and
+  removes only that folder at session end. An existing name is refused.
 - The data file steps (188-199) find their files the same way, the first
   usable line winning. FileMaker Server runs them (catalogs
   `script-step-compat.csv`); what it answers for a path outside its

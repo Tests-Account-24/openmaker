@@ -10,15 +10,15 @@
 //!   beside the file in another folder; the temporary folder is the
 //!   session's own and goes when the session ends.
 //!   `Get ( DocumentsPath )` and `Get ( TemporaryPath )` name them.
-//! - A path list line is `file:` or `filelinux:` and a full path, or a
-//!   relative one, which is in the temporary folder; lines of other
+//! - A path list line uses file: or the server platform prefix with a full or
+//!   relative path. Relative paths are in the temporary folder; lines of other
 //!   platforms and schemes are skipped. A full path starts with one of the
 //!   folders as those functions show it (or as the system resolves it).
 //! - The rest of the path is walked beneath the folder's open handle, a
-//!   name at a time and without following symbolic links (`O_NOFOLLOW`):
+//!   name at a time without following links or Windows reparse points:
 //!   a link anywhere below the folder is refused, dangling or not, and
 //!   `..` goes back to a folder already walked, never above the folder.
-//!   The file opened is the one checked; no path text is looked up again.
+//!   Reads check the actual open handle. Windows renames pin the parent chain.
 //! - A file read is a regular file with a single link. Another link could
 //!   be a name for a file outside the folders, made by whoever can write
 //!   in them, so a hard-linked file is refused like one outside. Pipes and
@@ -29,7 +29,9 @@
 //!   link's other names keep their contents. It is not synced to disk (an
 //!   export is a copy of what the hosted file keeps; a sync costs a
 //!   script that exports in a loop up to a second per file).
-//! - The temporary folder is made private (0700) in the system's temporary
+//! - On Windows the session creates a new folder with an inheritable
+//!   owner-only access list and keeps its handle. On Unix the temporary
+//!   folder is made private (0700) in the system's temporary
 //!   directory and used only when it is a directory of the server's own
 //!   user, not a symbolic link: another local user cannot plant it. What a
 //!   step writes in it is private too (files 0600, folders 0700), whatever
@@ -111,7 +113,19 @@ fn lexical(path: &Path) -> Option<PathBuf> {
     let mut out = PathBuf::new();
     for c in path.components() {
         match c {
-            Component::RootDir | Component::Prefix(_) => out.push(c.as_os_str()),
+            // Windows canonicalizes local and discovered files with a
+            // verbatim drive prefix. Only the trusted folder spellings
+            // use an ordinary drive here. Keep the original for I/O.
+            #[cfg(windows)]
+            Component::Prefix(prefix) => match prefix.kind() {
+                std::path::Prefix::VerbatimDisk(letter) => {
+                    out.push(format!("{}:", char::from(letter)));
+                }
+                _ => out.push(prefix.as_os_str()),
+            },
+            #[cfg(not(windows))]
+            Component::Prefix(prefix) => out.push(prefix.as_os_str()),
+            Component::RootDir => out.push(c.as_os_str()),
             Component::CurDir => {}
             Component::ParentDir => {
                 if !out.pop() {
@@ -129,6 +143,10 @@ fn lexical(path: &Path) -> Option<PathBuf> {
 fn shown(folder: &Path) -> PathBuf {
     let absolute = std::path::absolute(folder).unwrap_or_else(|_| folder.to_path_buf());
     lexical(&absolute).unwrap_or(absolute)
+}
+
+fn trailing_slash(line: &str) -> bool {
+    line.ends_with('/') || (cfg!(windows) && line.ends_with('\\'))
 }
 
 /// Where a path list line points (module docs); `None` for a line that is
@@ -149,14 +167,30 @@ fn locate_path(line: &str, spellings: &Spellings, folders: bool) -> Option<Locat
         }
         _ => ("file".to_owned(), line),
     };
-    if !matches!(prefix.as_str(), "file" | "filelinux")
+    let platform = if cfg!(windows) {
+        "filewin"
+    } else {
+        "filelinux"
+    };
+    if (prefix != "file" && prefix != platform)
         || rest.is_empty()
-        || (!folders && rest.ends_with('/'))
+        || (!folders && trailing_slash(rest))
     {
         return None;
     }
+    #[cfg(windows)]
+    let rest = match rest.strip_prefix('/') {
+        Some(drive) if drive.as_bytes().get(1) == Some(&b':') => drive,
+        _ => rest,
+    };
     let path = Path::new(rest);
-    let (folder, below) = if rest.starts_with('/') {
+    #[cfg(windows)]
+    if let Some(Component::Prefix(prefix)) = path.components().next() {
+        if !matches!(prefix.kind(), std::path::Prefix::Disk(_)) || !path.is_absolute() {
+            return None;
+        }
+    }
+    let (folder, below) = if path.has_root() {
         // The most specific folder spelling the path starts with.
         let candidates = [Folder::Documents, Folder::Temporary]
             .into_iter()
@@ -177,6 +211,8 @@ fn locate_path(line: &str, spellings: &Spellings, folders: bool) -> Option<Locat
     let parts: Vec<Part> = below
         .components()
         .filter_map(|c| match c {
+            #[cfg(windows)]
+            Component::Normal(name) if !sys::plain(name) => Some(None),
             Component::Normal(name) => Some(Some(Part::Name(name.to_owned()))),
             Component::ParentDir => Some(Some(Part::Parent)),
             Component::CurDir => None,
@@ -224,7 +260,7 @@ fn walk(
 
 /// Open a folder using the same bounded, no-link walk as file parents.
 /// Empty parts name the already-open permitted root.
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 fn walk_folder(
     root: sys::Dir,
     parts: &[Part],
@@ -247,7 +283,7 @@ fn walk_folder(
 
 // No root can be opened on this platform. Keep the refusal at the
 // root, before the walk would need a child directory handle.
-#[cfg(not(unix))]
+#[cfg(not(any(unix, windows)))]
 fn walk_folder(root: sys::Dir, _: &[Part], _: bool, _: bool) -> io::Result<sys::Dir> {
     match root {}
 }
@@ -277,7 +313,16 @@ fn shown_path(folder: &Path, parts: &[Part]) -> String {
     }
     let mut path = shown(folder);
     path.extend(names);
-    format!("file:{}", path.to_string_lossy())
+    format!("file:{}", path_text(&path))
+}
+
+fn path_text(path: &Path) -> String {
+    let text = path.to_string_lossy();
+    #[cfg(windows)]
+    if path.is_absolute() {
+        return format!("/{}", text.replace('\\', "/"));
+    }
+    text.into_owned()
 }
 
 /// Rename File's new name: one plain name, without a folder, separator or
@@ -288,6 +333,8 @@ fn plain_name(name: &str) -> Option<&OsStr> {
     let plain = matches!(components.next(), Some(Component::Normal(_)))
         && components.next().is_none()
         && !name.contains(['/', '\\', ':', '\0']);
+    #[cfg(windows)]
+    let plain = plain && sys::plain(OsStr::new(name));
     plain.then_some(OsStr::new(name))
 }
 
@@ -338,7 +385,7 @@ impl ServerHost {
         } else {
             self.temporary_folder()
         };
-        let mut text = shown(&folder).to_string_lossy().into_owned();
+        let mut text = path_text(&shown(&folder));
         if !text.ends_with('/') {
             text.push('/');
         }
@@ -347,7 +394,10 @@ impl ServerHost {
 
     /// Remove the session's temporary folder (the session ends), when it is
     /// the session's own.
-    pub(super) fn remove_temporary_folder(&self) {
+    pub(super) fn remove_temporary_folder(&mut self) {
+        #[cfg(windows)]
+        self.temporary.remove(OsStr::new(&self.temporary_name()));
+        #[cfg(not(windows))]
         let _ = sys::remove_private(&std::env::temp_dir(), OsStr::new(&self.temporary_name()));
     }
 
@@ -361,12 +411,12 @@ impl ServerHost {
             documents: vec![shown(&documents)],
             temporary: vec![shown(&temp.join(&name))],
         };
-        spellings
-            .documents
-            .extend(std::fs::canonicalize(&documents).ok());
+        // Match the resolved aliases in the same form the script sees.
+        let resolved = |folder: &Path| lexical(&std::fs::canonicalize(folder).ok()?);
+        spellings.documents.extend(resolved(&documents));
         spellings
             .temporary
-            .extend(std::fs::canonicalize(&temp).ok().map(|t| t.join(&name)));
+            .extend(resolved(&temp).map(|t| t.join(&name)));
         spellings
     }
 
@@ -379,6 +429,11 @@ impl ServerHost {
                 sys::open_trusted(&path)
             }
             Folder::Temporary => {
+                #[cfg(windows)]
+                {
+                    self.temporary.open(OsStr::new(&self.temporary_name()))
+                }
+                #[cfg(not(windows))]
                 sys::open_private(&std::env::temp_dir(), OsStr::new(&self.temporary_name()))
             }
         }
@@ -475,7 +530,7 @@ impl ServerHost {
                 return false;
             };
             let private = located.folder == Folder::Temporary;
-            if line.trim().ends_with('/') || !matches!(located.parts.last(), Some(Part::Name(_))) {
+            if trailing_slash(line.trim()) || !matches!(located.parts.last(), Some(Part::Name(_))) {
                 return walk_folder(root, &located.parts, false, private).is_ok();
             }
             let Ok((folder, name)) = walk(root, &located.parts, false, private) else {
@@ -835,8 +890,14 @@ mod sys {
     }
 }
 
+#[cfg(windows)]
+#[path = "files/windows.rs"]
+mod sys;
+#[cfg(windows)]
+pub(super) use sys::Temporary;
+
 /// No folder handles on this platform: every script path is refused.
-#[cfg(not(unix))]
+#[cfg(not(any(unix, windows)))]
 mod sys {
     use std::ffi::OsStr;
     use std::fs::File;
@@ -944,6 +1005,12 @@ mod tests {
             at(tmp, &["sub", "..", "a.tab"])
         );
         assert_eq!(locate("../S2/a.tab", &s), at(tmp, &["..", "S2", "a.tab"]));
+        #[cfg(windows)]
+        assert_eq!(
+            locate("filewin:/srv/om/Documents/a.tab", &s),
+            at(docs, &["a.tab"])
+        );
+        #[cfg(not(windows))]
         assert_eq!(
             locate("filelinux:/srv/om/Documents/a.tab", &s),
             at(docs, &["a.tab"])
@@ -960,7 +1027,32 @@ mod tests {
             locate("/srv/om/Documents/../x.tab", &s),
             at(docs, &["..", "x.tab"])
         );
-        // A drive letter is no scheme: a relative name.
+        #[cfg(windows)]
+        {
+            let real = Spellings {
+                documents: vec![PathBuf::from(r"C:\Data\Documents")],
+                temporary: vec![],
+            };
+            assert_eq!(
+                locate("filewin:/C:/Data/Documents/a.tab", &real),
+                at(docs, &["a.tab"])
+            );
+            for bad in [
+                r"C:\x.tab",
+                "filelinux:x",
+                "file:x:stream",
+                "file:C:x",
+                "file:aux.txt",
+                r"\\host\share\x",
+                r"\\?\C:\Data\Documents\a.tab",
+                r"\\.\C:\Data\Documents\a.tab",
+                r"sub\file\",
+            ] {
+                assert_eq!(locate(bad, &real), None, "{bad}");
+            }
+        }
+        // On Unix a drive letter is no scheme: a relative name.
+        #[cfg(not(windows))]
         assert_eq!(locate("C:\\x.tab", &s), at(tmp, &["C:\\x.tab"]));
         for skipped in [
             "filemac:/Macintosh HD/a.tab",
@@ -1056,7 +1148,7 @@ mod tests {
 /// External container files beneath a hand-built folder layout
 /// (containers.md 8.1): found where they are, never through a link or out
 /// of the folder.
-#[cfg(all(test, unix))]
+#[cfg(all(test, any(unix, windows)))]
 mod container_folder_tests {
     use std::ffi::OsString;
     use std::io::Read;
@@ -1089,8 +1181,12 @@ mod container_folder_tests {
         assert_eq!(read(&["..", "..", "secret"]), None);
         assert_eq!(read(&["Photo", ""]), None);
         assert_eq!(read(&["Photo/a.png"]), None);
+        #[cfg(windows)]
+        junction::create(root.join("Databases"), folder.join("link")).unwrap();
+        #[cfg(unix)]
         std::os::unix::fs::symlink(root.join("Databases"), folder.join("link")).unwrap();
         assert_eq!(read(&["link", "secret"]), None);
+        #[cfg(unix)]
         std::os::unix::fs::symlink(root.join("Databases/secret"), folder.join("file")).unwrap();
         assert_eq!(read(&["file"]), None);
         // A file with a second name may be another folder's file.
@@ -1100,6 +1196,9 @@ mod container_folder_tests {
         std::fs::remove_dir_all(root.join("Databases/RC_Data_FMS")).unwrap();
         std::fs::create_dir_all(root.join("elsewhere/Tasks/Photo")).unwrap();
         std::fs::write(root.join("elsewhere/Tasks/Photo/a.png"), b"png").unwrap();
+        #[cfg(windows)]
+        junction::create(root.join("elsewhere"), root.join("Databases/RC_Data_FMS")).unwrap();
+        #[cfg(unix)]
         std::os::unix::fs::symlink(root.join("elsewhere"), root.join("Databases/RC_Data_FMS"))
             .unwrap();
         assert_eq!(read(&["Photo", "a.png"]), None);
@@ -1110,8 +1209,9 @@ mod container_folder_tests {
 /// The review's P6: what an export writes in the session's temporary
 /// folder is private whatever the server's umask, and the folder goes when
 /// the session is dropped without closing (its thread panicked).
-#[cfg(all(test, unix))]
+#[cfg(all(test, any(unix, windows)))]
 mod temporary_tests {
+    #[cfg(unix)]
     use std::os::unix::fs::PermissionsExt;
 
     use crate::config::Privileges;
@@ -1120,33 +1220,71 @@ mod temporary_tests {
 
     use super::super::ServerHost;
 
+    #[cfg(windows)]
+    #[test]
+    fn a_session_never_adopts_or_removes_an_existing_temporary_folder() {
+        let name = format!("om-planted-{}", crate::recalc::random_uuid());
+        let name = std::ffi::OsStr::new(&name);
+        let path = std::env::temp_dir().join(name);
+        std::fs::create_dir(&path).unwrap();
+        let mut temp = super::Temporary::default();
+        assert!(temp.open(name).is_err());
+        temp.remove(name);
+        std::fs::remove_dir(path).unwrap();
+    }
+
     #[test]
     fn exports_into_the_temporary_folder_are_private_and_go_with_the_session() {
         let file = TempFile::new("temporary-modes", &[], true);
         let shared = shared(&file);
-        // An id no other test's session has.
+        // Like a real session, avoid reusing a crashed run's folder.
+        let session = shared.new_connection_id();
         let host = ServerHost::new(
             shared.clone(),
             hosted(&shared),
-            0x7e3a_0006,
+            session,
             fixture::ACCOUNT,
             Privileges::FullAccess,
         );
         let folder = std::env::temp_dir().join(host.temporary_name());
-        // (A run that failed may have left it.)
-        let _ = std::fs::remove_dir_all(&folder);
-        let written = crate::with_umask(0o022, || {
+        assert!(!folder.exists());
+        let write = || {
             host.destination(&["sub/out.tab".into()], true)
                 .expect("a destination")
                 .write(b"x")
-        });
-        written.unwrap();
-        let mode =
-            |path: &std::path::Path| std::fs::metadata(path).unwrap().permissions().mode() & 0o777;
-        assert_eq!(mode(&folder), 0o700);
-        assert_eq!(mode(&folder.join("sub")), 0o700);
-        assert_eq!(mode(&folder.join("sub").join("out.tab")), 0o600);
+        };
+        #[cfg(unix)]
+        crate::with_umask(0o022, write).unwrap();
+        #[cfg(windows)]
+        {
+            write().unwrap();
+            let path = folder.join("sub/out.tab");
+            let other = folder.join("original.tab");
+            std::fs::hard_link(&path, &other).unwrap();
+            assert!(host.open_for_reading(&["sub/out.tab".into()]).is_none());
+            host.destination(&["sub/out.tab".into()], false)
+                .unwrap()
+                .write(b"replacement")
+                .unwrap();
+            assert_eq!(std::fs::read(&other).unwrap(), b"x");
+            assert_eq!(std::fs::read(&path).unwrap(), b"replacement");
+            junction::create(folder.join("sub"), folder.join("link")).unwrap();
+            assert!(host.destination(&["link/out.tab".into()], true).is_none());
+            assert!(host
+                .destination(&["link/../out.tab".into()], true)
+                .is_none());
+        }
+        #[cfg(unix)]
+        {
+            let mode = |path: &std::path::Path| {
+                std::fs::metadata(path).unwrap().permissions().mode() & 0o777
+            };
+            assert_eq!(mode(&folder), 0o700);
+            assert_eq!(mode(&folder.join("sub")), 0o700);
+            assert_eq!(mode(&folder.join("sub").join("out.tab")), 0o600);
+        }
         drop(host);
+        shared.release_connection_id(session);
         assert!(!folder.exists());
     }
 }
