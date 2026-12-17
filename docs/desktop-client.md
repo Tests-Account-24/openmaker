@@ -1763,6 +1763,11 @@ Unicode raw by its code units with case kept, and language 0 in the file's
 own language. A field in another language is keyed in English, which keys
 most text as those languages do.
 
+Each word in a plain text criterion contributes a separate index search.
+OpenMaker keeps them together in one request even for
+[more than 255 words](https://github.com/OpenMaker-Dev/openmaker/issues/124).
+The [numbering of long lists](re/query-program.md#61-operands-high) is inferred.
+
 Text value indexes split stored text at CR, LF, U+2028 and U+2029
 ([measured keys](re/query-program.md#71-where-indexes-live-high)).
 OpenMaker uses the same separators for whole-value and empty-line
