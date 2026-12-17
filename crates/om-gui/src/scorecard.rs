@@ -1193,15 +1193,15 @@ fn later_repetitions_score_as_browse_edits_them() {
 /// but not edit, but not in a global field
 /// ([#2405](https://github.com/OpenMaker-Dev/openmaker/issues/2405)),
 /// through a layout whose records it makes view only, and in a field it
-/// gives view-only access. The scorecard refuses the field there as "view
-/// only", but Browse lets the user pick in a drop-down list or a Date
-/// field's calendar the set lets them change. Entry, which adds a record,
-/// plans the field without the first record's own access.
+/// gives view-only access. The same refusal applies to a choice from a
+/// list or calendar. Entry plans a new record without the first record's
+/// own access.
 #[test]
 fn fields_the_page_withholds_or_makes_view_only_score_refused() {
     use om_data::host::privilege_set::{
         AccessLevel, Actions, Allow, CustomRules, ItemAccess, MenuCommands, Quad, TableRules,
     };
+    use om_data::meta::ValueSource;
     use om_data::{EditRefusal, NoAccess};
     const TASKS: u64 = 0x8001;
     const NOTES: u64 = 0x8002;
@@ -1277,6 +1277,29 @@ fn fields_the_page_withholds_or_makes_view_only_score_refused() {
         update: true,
         related: [(notes, [TEXT].into())].into(),
         ..Default::default()
+    };
+    // A custom set giving every table and field full access, and these
+    // layouts and value lists.
+    let custom = |layouts: ItemAccess, value_lists: ItemAccess| {
+        om_data::host::security::SetAccess::Custom(Box::new(CustomRules {
+            default: TableRules {
+                actions: Actions {
+                    create: Allow::Yes,
+                    view: Allow::Yes,
+                    edit: Allow::Yes,
+                    delete: Allow::Yes,
+                },
+                fields: AccessLevel::Modifiable,
+                field_levels: Default::default(),
+            },
+            tables: Default::default(),
+            layouts,
+            scripts: ItemAccess::default(),
+            value_lists,
+            prints: true,
+            exports: true,
+            menus: MenuCommands::All,
+        }))
     };
     let field_with = |object: &LayoutObject,
                       schema: &CalcSchema,
@@ -1380,29 +1403,80 @@ fn fields_the_page_withholds_or_makes_view_only_score_refused() {
         card_with(&name, &schema, NoAccess::default(), &view_only_field),
         refused
     );
-    // The record's edit rule covers choices as well as typing. It still
-    // permits a choice in an editable global.
-    let shown_as = |display_type: u32| {
+    // Check the record before offering a list item or calendar day.
+    // An editable global still takes choices on a view-only record.
+    let shown_as = |display_type: u32, value_list_key: u64| {
         let mut object = name.clone();
         if let Some(field) = object.field_obj.as_mut() {
             field.display_type = display_type;
+            field.value_list_key = value_list_key;
         }
         object
     };
-    let (list, calendar) = (shown_as(1), shown_as(6));
+    let value_list = |id: u64, source: ValueSource| om_data::meta::ValueList {
+        id,
+        name: format!("List {id}"),
+        source,
+        options: 0,
+        sort_locale: 0,
+        separator: " ".into(),
+    };
+    let mut listed = schema.clone();
+    listed.add_value_list(value_list(1, ValueSource::Custom(vec!["Open".into()])));
+    listed.add_value_list(value_list(2, ValueSource::Custom(Vec::new())));
+    let names = om_data::specs::SpecField {
+        occurrence: Some(tasks),
+        field: NAME,
+        repetition: 1,
+    };
+    listed.add_value_list(value_list(
+        3,
+        ValueSource::Field {
+            primary: names,
+            secondary: None,
+            start: None,
+        },
+    ));
+    let mut hidden = listed.clone();
+    let every_layout = ItemAccess {
+        default: Some(Quad(0xff)),
+        items: Default::default(),
+    };
+    hidden.authenticated_account.set_access = Some(custom(every_layout, ItemAccess::default()));
+    let (list, calendar) = (shown_as(1, 1), shown_as(6, 0));
     let mut dated = schema.clone();
     dated.add_field(TASKS, def(NAME, "Name", ValueType::Date));
-    let choices = shown_as(3);
-    assert_eq!(card(&choices, &schema, view_only.clone()), refused);
+    let choices = shown_as(3, 1);
+    assert_eq!(card(&choices, &listed, view_only.clone()), refused);
     assert_eq!(
-        card_with(&choices, &schema, view_only.clone(), &global),
+        card_with(&choices, &listed, view_only.clone(), &global),
         (true, None, None)
     );
-    assert_eq!(card(&list, &schema, view_only.clone()), refused);
+    // Even a populated list cannot bypass the record's refusal. The
+    // refusal does not depend on the contents or visibility of the list.
+    for (key, schema) in [
+        (1, &listed),
+        (2, &listed),
+        (3, &listed),
+        (0, &listed),
+        (1, &hidden),
+    ] {
+        let object = shown_as(1, key);
+        assert_eq!(
+            card(&object, schema, view_only.clone()),
+            refused,
+            "list {key}"
+        );
+        let field = field_with(&object, schema, view_only.clone(), &capabilities);
+        assert_eq!(
+            field.detail.as_deref(),
+            Some(EditRefusal::Privileges.message())
+        );
+    }
     assert_eq!(card(&calendar, &dated, view_only.clone()), refused);
     assert_eq!(card(&calendar, &schema, view_only.clone()), refused);
     assert_eq!(
-        card_with(&list, &schema, view_only.clone(), &through_view_only),
+        card_with(&list, &listed, view_only.clone(), &through_view_only),
         refused
     );
     // Entry plans a new record: the first record's own access is left out,
@@ -1418,30 +1492,11 @@ fn fields_the_page_withholds_or_makes_view_only_score_refused() {
     // The set shows layout 1 but gives its records no access (the quad of
     // `calc::tests::a_layout_whose_records_have_no_access_is_masked`), and
     // every table and field full access.
-    schema.authenticated_account.set_access = Some(om_data::host::security::SetAccess::Custom(
-        Box::new(CustomRules {
-            default: TableRules {
-                actions: Actions {
-                    create: Allow::Yes,
-                    view: Allow::Yes,
-                    edit: Allow::Yes,
-                    delete: Allow::Yes,
-                },
-                fields: AccessLevel::Modifiable,
-                field_levels: Default::default(),
-            },
-            tables: Default::default(),
-            layouts: ItemAccess {
-                default: None,
-                items: [(vec![1], Quad(0xd7))].into(),
-            },
-            scripts: ItemAccess::default(),
-            value_lists: ItemAccess::default(),
-            prints: true,
-            exports: true,
-            menus: MenuCommands::All,
-        }),
-    ));
+    let layout_1 = ItemAccess {
+        default: None,
+        items: [(vec![1], Quad(0xd7))].into(),
+    };
+    schema.authenticated_account.set_access = Some(custom(layout_1, ItemAccess::default()));
     assert_eq!(
         card(&name, &schema, NoAccess::default()),
         (false, Some("no access"), None)
