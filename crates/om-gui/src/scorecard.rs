@@ -741,9 +741,6 @@ fn field_card(
     let option_set = matches!(field_obj.display_type, 2..=4);
     // `drop_down::offers_list`: a drop-down list.
     let list_control = field_obj.display_type == 1;
-    // A drop-down calendar opens only on a Date field ([`calendar_gap`]).
-    let date_calendar =
-        field_obj.display_type == 6 && def.is_some_and(|d| d.value_type == ValueType::Date);
     let container = def.is_some_and(|d| d.value_type == ValueType::Container);
     let related_spec = spec.table_key != alias;
     // The cell Browse's related editors take: a repetition the field
@@ -800,44 +797,17 @@ fn field_card(
     // only so (#562, #571). The list's items are not read (there are no
     // records here): a list that is empty or cannot be read, which both
     // refusals also refuse, is not caught, in saved rows or the creation
-    // row, except by `list_pick` below.
+    // row.
     let choice = || {
         if related_kept {
-            om_data::choice::related_availability(object, true)
-        } else {
-            om_data::choice::availability(object, alias, portal, may_change)
+            return om_data::choice::related_availability(object, true).map_err(|e| e.message());
         }
-        .map_err(|e| e.message())
-    };
-    // Whether drop-down list `object` offers an item to pick, as Browse
-    // reads its list (`Calculations::option_values`, `items_refusal`): one
-    // this file defines and the set shows (`choice::value_list`), that
-    // OpenMaker reads, with an item other than a divider (Browse draws a
-    // divider as a line, and `choice::choose` refuses it). Custom values
-    // are read here as Browse reads them. A field's values need records,
-    // which there are not here: a pick from such a list is unverified, and
-    // not counted.
-    let list_pick = || -> Result<(), String> {
-        let list = om_data::choice::value_list(schema, object).map_err(|e| e.message())?;
-        if matches!(list.source, om_data::meta::ValueSource::Field { .. }) {
-            return Err(
-                "Its items are a field's values, which the scorecard does not read.".into(),
-            );
+        om_data::choice::availability(object, alias, portal, may_change)
+            .map_err(|e| e.message())?;
+        if let Some(reason) = refusal {
+            return Err(reason.message().to_owned());
         }
-        let source = om_data::host::MemorySource::default();
-        let today = om_data::host::session::today(0);
-        let file = om_data::host::FileCalc::new(schema, &source, today);
-        let context = om_data::calc::eval::Context::new();
-        let items = om_data::choice::choices(&file, list, &context).map(Arc::new);
-        if let Some(why) = crate::document::items_refusal(&items) {
-            return Err(why);
-        }
-        match items {
-            Ok(c) if c.items.iter().all(|item| c.is_divider(item)) => {
-                Err("The value list offers only dividers.".into())
-            }
-            _ => Ok(()),
-        }
+        Ok(())
     };
     // A container of the portal's occurrence in a portal row, saved or the
     // creation row (#584, `select_related_container`): a click selects it
@@ -869,28 +839,7 @@ fn field_card(
             Err(String::new())
         }
     } else if let Some(refusal) = refusal {
-        // An option set keeps its own gate above, and a drop-down list and
-        // a Date field's drop-down calendar take a pick past the refusal
-        // of typing: Browse's picker asks `option_set_refusal`, which does
-        // not read the record's access, and `apply_option_wait` writes the
-        // pick. On a record the set may only view the save is then refused
-        // with 200 ([#2428](https://github.com/OpenMaker-Dev/openmaker/issues/2428)).
-        // A list must offer an item; a calendar offers days.
-        let pick = if list_control {
-            choice().and_then(|()| list_pick())
-        } else if date_calendar {
-            choice()
-        } else {
-            Err(String::new())
-        };
-        match pick {
-            Ok(()) => Ok(()),
-            Err(why) if why.is_empty() => Err(refusal.message().to_owned()),
-            Err(why) => Err(format!(
-                "{} A pick is not counted. {why}",
-                refusal.message()
-            )),
-        }
+        Err(refusal.message().to_owned())
     } else if (!portal && may_change) || related_edits {
         Ok(())
     } else {
@@ -1244,10 +1193,8 @@ fn later_repetitions_score_as_browse_edits_them() {
 /// but not edit, but not in a global field
 /// ([#2405](https://github.com/OpenMaker-Dev/openmaker/issues/2405)),
 /// through a layout whose records it makes view only, and in a field it
-/// gives view-only access. The scorecard refuses the field there as "view
-/// only", but Browse lets the user pick in a drop-down list whose list
-/// offers an item, or a Date field's calendar, the set lets them change.
-/// Entry, which adds a record, plans the field without the first record's
+/// gives view-only access. The same refusal applies to a choice from a
+/// list or calendar. Entry plans a new record without the first record's
 /// own access.
 #[test]
 fn fields_the_page_withholds_or_makes_view_only_score_refused() {
@@ -1456,14 +1403,8 @@ fn fields_the_page_withholds_or_makes_view_only_score_refused() {
         card_with(&name, &schema, NoAccess::default(), &view_only_field),
         refused
     );
-    // A drop-down list, and a Date field's drop-down calendar, take a pick
-    // on the view-only record past the refusal of typing (`apply_option_wait`
-    // writes it; the save is refused, #2428), where the list offers an
-    // item, as list 1 does, and list 5 after its divider. A list without
-    // items (2), a field's values (3, not read here), a divider alone (4),
-    // no list (0) and a list the set hides offer none. A calendar of a Text
-    // field does not open, and through a view-only layout the list is
-    // refused too: both input paths refuse.
+    // Check the record before offering a list item or calendar day.
+    // An editable global still takes choices on a view-only record.
     let shown_as = |display_type: u32, value_list_key: u64| {
         let mut object = name.clone();
         if let Some(field) = object.field_obj.as_mut() {
@@ -1508,27 +1449,36 @@ fn fields_the_page_withholds_or_makes_view_only_score_refused() {
     let (list, calendar) = (shown_as(1, 1), shown_as(6, 0));
     let mut dated = schema.clone();
     dated.add_field(TASKS, def(NAME, "Name", ValueType::Date));
-    let picked = (true, Some("view only"), None);
-    assert_eq!(card(&list, &listed, view_only.clone()), picked);
-    assert_eq!(card(&shown_as(1, 5), &listed, view_only.clone()), picked);
-    assert_eq!(card(&calendar, &dated, view_only.clone()), picked);
-    let none = [
+    let choices = shown_as(3, 1);
+    assert_eq!(card(&choices, &listed, view_only.clone()), refused);
+    assert_eq!(
+        card_with(&choices, &listed, view_only.clone(), &global),
+        (true, None, None)
+    );
+    // Even a populated list cannot bypass the record's refusal. The
+    // refusal does not depend on the contents or visibility of the list.
+    for (key, schema) in [
+        (1, &listed),
         (2, &listed),
         (3, &listed),
         (4, &listed),
+        (5, &listed),
         (0, &listed),
         (1, &hidden),
-    ];
-    for (key, schema) in none {
-        let offers_none = card(&shown_as(1, key), schema, view_only.clone());
-        assert_eq!(offers_none, refused, "list {key}");
+    ] {
+        let object = shown_as(1, key);
+        assert_eq!(
+            card(&object, schema, view_only.clone()),
+            refused,
+            "list {key}"
+        );
+        let field = field_with(&object, schema, view_only.clone(), &capabilities);
+        assert_eq!(
+            field.detail.as_deref(),
+            Some(EditRefusal::Privileges.message())
+        );
     }
-    let detail = |key: u64, schema: &CalcSchema| {
-        let card = field_with(&shown_as(1, key), schema, view_only.clone(), &capabilities);
-        card.detail.unwrap_or_default()
-    };
-    assert!(detail(3, &listed).ends_with("which the scorecard does not read."));
-    assert!(detail(1, &hidden).ends_with("(error 9)."));
+    assert_eq!(card(&calendar, &dated, view_only.clone()), refused);
     assert_eq!(card(&calendar, &schema, view_only.clone()), refused);
     assert_eq!(
         card_with(&list, &listed, view_only.clone(), &through_view_only),

@@ -7168,9 +7168,8 @@ fn paint_object_repetition(
             let refusal = portal
                 .is_none()
                 .then(|| {
-                    let name = document.field_bindings.get(&object.id)?;
                     let (fields, _) = session.record_at(record_index)?;
-                    let field = fields.iter().find(|field| field.name == *name)?;
+                    let field = bound_field(document, fields, object.id)?;
                     browse_refusal(session, &state.capabilities, field, record_index)
                 })
                 .flatten();
@@ -7972,9 +7971,7 @@ fn related_arrow_refusal(
 
 /// Why a control offers no items: they could not be read (or are still
 /// being read), or the list has none.
-pub(crate) fn items_refusal(
-    items: &Result<std::sync::Arc<Choices>, ChoiceError>,
-) -> Option<String> {
+fn items_refusal(items: &Result<std::sync::Arc<Choices>, ChoiceError>) -> Option<String> {
     match items {
         Err(error) => Some(error.message()),
         Ok(choices) if choices.items.is_empty() => Some("The value list has no items.".into()),
@@ -9226,21 +9223,20 @@ impl<'a> Items<'a> {
     }
 }
 
-/// Whether Browse lets the user change layout field object `object` (not
-/// in a portal row) on a record whose page has `fields`: the provider binds
-/// it to a field of the layout's own record, and the record's capabilities
-/// let that field be edited. Edit boxes and option sets share this gate.
+fn bound_field<'a>(document: &RenderLayout, fields: &'a [Field], object: u64) -> Option<&'a Field> {
+    let name = document.field_bindings.get(&object)?;
+    fields.iter().find(|field| field.name == *name)
+}
+
+/// Whether the connection allows changes to the bound field. The record's
+/// own edit rule can still refuse the change (`browse_refusal`).
 pub(crate) fn browse_edits(
     document: &RenderLayout,
-    fields: &[om_data::Field],
-    capabilities: &om_data::RecordCapabilities,
+    fields: &[Field],
+    capabilities: &RecordCapabilities,
     object: u64,
 ) -> bool {
-    document.field_bindings.get(&object).is_some_and(|name| {
-        fields
-            .iter()
-            .any(|field| field.name == *name && capabilities.can_edit(field))
-    })
+    bound_field(document, fields, object).is_some_and(|field| capabilities.can_edit(field))
 }
 
 /// Why typing into field `field` of the record at `record_index` is
@@ -9372,11 +9368,18 @@ fn option_set_refusal(
         .def
         .as_ref()
         .map_or(0, |d| d.table_alias_key);
-    let editable = session
+    let field = session
         .record_at(set.record_index)
-        .is_some_and(|(fields, _)| browse_edits(document, fields, &state.capabilities, object.id));
+        .and_then(|(fields, _)| bound_field(document, fields, object.id));
+    let editable = field.is_some_and(|field| state.capabilities.can_edit(field));
     if let Err(error) = choice::availability(object, alias, set.portal.is_some(), editable) {
         return Some(error.message());
+    }
+    // In List view the user can choose on a row before it becomes current.
+    if let Some(reason) = field
+        .and_then(|field| browse_refusal(session, &state.capabilities, field, set.record_index))
+    {
+        return Some(reason.message().to_owned());
     }
     // A calendar offers days, not a value list's items.
     if calendar::is_calendar(object) || !items {

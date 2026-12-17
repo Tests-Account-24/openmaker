@@ -85,6 +85,7 @@ impl Drop for ReleaseUpdate {
 #[derive(Default)]
 struct State {
     rows: Vec<Record>,
+    view_only: BTreeSet<i64>,
     exit: Exit,
     /// Size and Shade have an OnObjectKeystroke that lets only Space
     /// through; a single checkbox Colors one that lets every key through.
@@ -283,6 +284,13 @@ impl DataProvider for Provider {
     fn records(&mut self, _: u32, offset: u64, limit: u32) -> Result<RecordPage, DataError> {
         let state = self.0.lock().unwrap();
         Ok(state.found.page(fields(), &state.rows, offset, limit))
+    }
+    fn no_access(&mut self, _: u32, _: &RecordPage) -> om_data::NoAccess {
+        om_data::NoAccess {
+            judged: true,
+            view_only: self.0.lock().unwrap().view_only.clone(),
+            ..Default::default()
+        }
     }
     fn change_found_set(
         &mut self,
@@ -737,6 +745,7 @@ fn state(exit: Exit) -> Arc<Mutex<State>> {
             ),
             record(20, ["", "Small", "3", "", "", "", "", ""]),
         ],
+        view_only: BTreeSet::new(),
         exit,
         keys: false,
         shade_without_arrow: false,
@@ -1305,7 +1314,20 @@ fn sets_the_user_may_not_change_refuse_before_changing() {
 #[test]
 fn a_list_row_click_changes_that_rows_record_once_it_is_current() {
     let state = state(Exit::None);
+    // The table allows edits, but its edit formula excludes record 19.
+    state.lock().unwrap().view_only.insert(19);
     let mut app = open(&state);
+    pick(&mut app, Role::CheckBox, "Green");
+    app.run_steps(10);
+    assert_eq!(item(&app, Role::CheckBox, "Green"), (false, false));
+    assert_eq!(item(&app, Role::RadioButton, "Gamma"), (false, false));
+    assert!(menu_shows(&app).is_none());
+    click_shade_arrow(&mut app);
+    app.run_steps(10);
+    assert_eq!(shade(&app), Some((String::new(), true)));
+    assert!(!shade_list(&app));
+    assert!(!common::unsaved(&app));
+
     common::open_menu(&mut app, "View");
     common::click(&mut app, "View as List");
     assert_eq!(app.state().view(), om_gui::ViewMode::List);
