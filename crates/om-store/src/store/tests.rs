@@ -8380,7 +8380,10 @@ fn an_install_whose_groups_hold_more_than_a_page_file_can_is_refused_before_its_
             .unwrap());
         assert!(sim.image() == image, "{declared}: the disk changed");
         assert_eq!(member.space(), space, "{declared}");
-        assert!(member.stopped().is_none() && !member.copy_open(), "{declared}");
+        assert!(
+            member.stopped().is_none() && !member.copy_open(),
+            "{declared}"
+        );
     }
 }
 
