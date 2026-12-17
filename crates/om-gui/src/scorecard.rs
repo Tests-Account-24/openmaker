@@ -44,8 +44,9 @@
 //! What it leaves out: nothing is compared with FileMaker ("FileMaker lets
 //! the user change it" is read from the object's Browse entry option, the
 //! field's class and auto-entry, and whether the account's set gives the
-//! field, the layout's records and the record access, as Browse reads it
-//! for `<No Access>`, #695's and #707's readings). Browse's gate is checked
+//! field, the layout's records and the record access, or lets the user only
+//! view them, as Browse reads it for `<No Access>` (#695's and #707's
+//! readings) and for its guarded editor's refusals). Browse's gate is checked
 //! on the first record page; a portal row's own record is not read. A step
 //! that reaches a capability the desktop host has may still refuse
 //! particular options, modes or targets with error 3; those refusals are
@@ -154,8 +155,13 @@ struct FieldCard {
     object: u64,
     field: String,
     control: &'static str,
-    /// FileMaker Pro lets the user type into or choose in it in Browse.
+    /// FileMaker Pro lets the user type into or choose in it in Browse, on
+    /// the first record.
     filemaker_edits: bool,
+    /// As `filemaker_edits`, on a new record: what Entry plans. The first
+    /// record's own access is left out.
+    #[serde(skip)]
+    new_record_edits: bool,
     /// OpenMaker's Browse does.
     editable: bool,
     /// Why not, when either refuses.
@@ -671,16 +677,32 @@ struct FirstPage {
 }
 
 impl FirstPage {
-    /// Whether layout field `name` of the first record shows `<No Access>`
-    /// with no editor that changes it, as Browse decides for a field of
-    /// the layout's own record outside portals: the layout gives its
-    /// records no access (`Session::layout_masked`, #707), or the record
-    /// or the field is one the set gives none (`Session::no_access`).
-    fn hides(&self, name: &str) -> bool {
+    /// Whether layout field `name` of `record` shows `<No Access>` with no
+    /// editor that changes it, as Browse decides for a field of the
+    /// layout's own record outside portals: the layout gives its records
+    /// no access (`Session::layout_masked`, #707), or the record or the
+    /// field is one the set gives none (`Session::no_access`). `record` is
+    /// the first record, or `None` to leave a record's own access out.
+    fn hides(&self, name: &str, record: Option<i64>) -> bool {
         self.no_access.layout
-            || self
-                .record
-                .is_some_and(|record| self.no_access.hides(record, name))
+            || self.no_access.fields.contains(name)
+            || record.is_some_and(|record| self.no_access.hides(record, name))
+    }
+
+    /// Why Browse's guarded editor refuses typing in layout field `name`
+    /// of `record`, which it shows (`browse_refusal`): the record's
+    /// `Get ( RecordAccess )` and the set's view-only fields, through
+    /// `RecordCapabilities::typing_refusal`. `record` as for
+    /// [`Self::hides`].
+    fn refusal(
+        &self,
+        name: &str,
+        record: Option<i64>,
+        capabilities: &RecordCapabilities,
+    ) -> Option<om_data::EditRefusal> {
+        let field = self.fields.iter().find(|field| field.name == name)?;
+        let access = record.and_then(|record| self.no_access.record_access(record));
+        capabilities.typing_refusal(field, access)
     }
 }
 
@@ -719,6 +741,9 @@ fn field_card(
     let option_set = matches!(field_obj.display_type, 2..=4);
     // `drop_down::offers_list`: a drop-down list.
     let list_control = field_obj.display_type == 1;
+    // A drop-down calendar opens only on a Date field ([`calendar_gap`]).
+    let date_calendar =
+        field_obj.display_type == 6 && def.is_some_and(|d| d.value_type == ValueType::Date);
     let container = def.is_some_and(|d| d.value_type == ValueType::Container);
     let related_spec = spec.table_key != alias;
     // The cell Browse's related editors take: a repetition the field
@@ -734,14 +759,27 @@ fn field_card(
     // record the set may not view, but its guarded editor refuses what is
     // typed (`browse_refusal`). A portal row of a record the set may not
     // view needs a live row, which there is not here.
-    let no_access = crate::calc::layout_masked(schema, layout.id)
+    let binding = render.field_bindings.get(&object.id).filter(|_| !portal);
+    let set_denied = crate::calc::layout_masked(schema, layout.id)
         || (!portal || portal_occurrence.is_some())
-            && crate::calc::field_denied(schema, spec, portal_occurrence)
-        || !portal
-            && render
-                .field_bindings
-                .get(&object.id)
-                .is_some_and(|name| page.hides(name));
+            && crate::calc::field_denied(schema, spec, portal_occurrence);
+    let no_access_on = |record| set_denied || binding.is_some_and(|name| page.hides(name, record));
+    let no_access = no_access_on(page.record);
+    // A field of the layout's own record outside portals that the set lets
+    // the user see but not change: Browse enters it, and its guarded
+    // editor refuses what is typed (`browse_refusal`,
+    // [`FirstPage::refusal`]). That is a field other than a global of a
+    // record the set may view but not edit (`Get ( RecordAccess )` 1, as
+    // under an edit formula not true on it); every field the provider
+    // offers when it refuses the record's edits (records through the
+    // layout view only, a set that edits no record); and a field the set
+    // gives view-only access.
+    let refusal_on = |record| {
+        binding
+            .filter(|_| !no_access_on(record))
+            .and_then(|name| page.refusal(name, record, capabilities))
+    };
+    let refusal = refusal_on(page.record);
     // `paint_object`'s `related` target (#538, #571) through
     // `related_record`: a field of a related occurrence, in a portal row
     // only of the portal's own occurrence, no container, any repetition
@@ -762,7 +800,7 @@ fn field_card(
     // only so (#562, #571). The list's items are not read (there are no
     // records here): a list that is empty or cannot be read, which both
     // refusals also refuse, is not caught, in saved rows or the creation
-    // row.
+    // row, except by `list_pick` below.
     let choice = || {
         if related_kept {
             om_data::choice::related_availability(object, true)
@@ -770,6 +808,36 @@ fn field_card(
             om_data::choice::availability(object, alias, portal, may_change)
         }
         .map_err(|e| e.message())
+    };
+    // Whether drop-down list `object` offers an item to pick, as Browse
+    // reads its list (`Calculations::option_values`, `items_refusal`): one
+    // this file defines and the set shows (`choice::value_list`), that
+    // OpenMaker reads, with an item other than a divider (Browse draws a
+    // divider as a line, and `choice::choose` refuses it). Custom values
+    // are read here as Browse reads them. A field's values need records,
+    // which there are not here: a pick from such a list is unverified, and
+    // not counted.
+    let list_pick = || -> Result<(), String> {
+        let list = om_data::choice::value_list(schema, object).map_err(|e| e.message())?;
+        if matches!(list.source, om_data::meta::ValueSource::Field { .. }) {
+            return Err(
+                "Its items are a field's values, which the scorecard does not read.".into(),
+            );
+        }
+        let source = om_data::host::MemorySource::default();
+        let today = om_data::host::session::today(0);
+        let file = om_data::host::FileCalc::new(schema, &source, today);
+        let context = om_data::calc::eval::Context::new();
+        let items = om_data::choice::choices(&file, list, &context).map(Arc::new);
+        if let Some(why) = crate::document::items_refusal(&items) {
+            return Err(why);
+        }
+        match items {
+            Ok(c) if c.items.iter().all(|item| c.is_divider(item)) => {
+                Err("The value list offers only dividers.".into())
+            }
+            _ => Ok(()),
+        }
     };
     // A container of the portal's occurrence in a portal row, saved or the
     // creation row (#584, `select_related_container`): a click selects it
@@ -799,6 +867,29 @@ fn field_card(
             Ok(())
         } else {
             Err(String::new())
+        }
+    } else if let Some(refusal) = refusal {
+        // An option set keeps its own gate above, and a drop-down list and
+        // a Date field's drop-down calendar take a pick past the refusal
+        // of typing: Browse's picker asks `option_set_refusal`, which does
+        // not read the record's access, and `apply_option_wait` writes the
+        // pick. On a record the set may only view the save is then refused
+        // with 200 ([#2428](https://github.com/OpenMaker-Dev/openmaker/issues/2428)).
+        // A list must offer an item; a calendar offers days.
+        let pick = if list_control {
+            choice().and_then(|()| list_pick())
+        } else if date_calendar {
+            choice()
+        } else {
+            Err(String::new())
+        };
+        match pick {
+            Ok(()) => Ok(()),
+            Err(why) if why.is_empty() => Err(refusal.message().to_owned()),
+            Err(why) => Err(format!(
+                "{} A pick is not counted. {why}",
+                refusal.message()
+            )),
         }
     } else if (!portal && may_change) || related_edits {
         Ok(())
@@ -859,33 +950,50 @@ fn field_card(
         }
     });
     let editable = gate.is_ok();
-    // What FileMaker itself does not let the user change.
-    let filemaker = if !enters {
-        Some("field entry off in Browse")
-    } else if no_access {
-        // FileMaker Pro 26.0.3 shows a related field without access as
-        // `<No Access>` and gives it no insertion point, outside portals, in
-        // saved rows and in the creation row (#695's reading [O],
-        // session-identity.md). For a field of the layout's own occurrence
-        // that is inferred. It draws every record-bound field of a layout
-        // whose records the set gives no access as `<No Access>` (#707's
-        // reading [O]; entry there, and its portals, unmeasured), and
-        // refuses typing in a record the set may not view
-        // (`RecordCapabilities::typing_refusal`, #137's reading).
-        Some("no access")
-    } else {
-        match def.map(|d| d.class) {
-            Some(FieldClass::Calculation) => Some("calculation"),
-            Some(FieldClass::Summary) => Some("summary"),
-            _ if table
-                .zip(def)
-                .is_some_and(|(t, d)| prohibited.contains(&(t.id, d.id))) =>
-            {
-                Some("auto-entry prohibits modification")
+    // What FileMaker itself does not let the user change, given whether
+    // the field shows `<No Access>` and whether typing in it is refused.
+    let filemaker_on = |no_access: bool, refused: bool| {
+        if !enters {
+            Some("field entry off in Browse")
+        } else if no_access {
+            // FileMaker Pro 26.0.3 shows a related field without access as
+            // `<No Access>` and gives it no insertion point, outside portals, in
+            // saved rows and in the creation row (#695's reading [O],
+            // session-identity.md). For a field of the layout's own occurrence
+            // that is inferred. It draws every record-bound field of a layout
+            // whose records the set gives no access as `<No Access>` (#707's
+            // reading [O]; entry there, and its portals, unmeasured), and
+            // refuses typing in a record the set may not view
+            // (`RecordCapabilities::typing_refusal`, #137's reading).
+            Some("no access")
+        } else if refused {
+            // FileMaker Pro 26.0.3 lets the user enter a field the set gives
+            // view-only access and refuses what is typed (#7's reading [O],
+            // session-identity.md 2.5). A record the set may view but not edit,
+            // and records through a layout that makes them view only, are the
+            // set's own refusal of the change; that FileMaker Pro refuses it in
+            // Browse is inferred, unmeasured.
+            Some("view only")
+        } else {
+            match def.map(|d| d.class) {
+                Some(FieldClass::Calculation) => Some("calculation"),
+                Some(FieldClass::Summary) => Some("summary"),
+                _ if table
+                    .zip(def)
+                    .is_some_and(|(t, d)| prohibited.contains(&(t.id, d.id))) =>
+                {
+                    Some("auto-entry prohibits modification")
+                }
+                _ => None,
             }
-            _ => None,
         }
     };
+    let filemaker = filemaker_on(no_access, refusal.is_some());
+    // On a new record, as Entry adds one: the first record's own access
+    // (`<No Access>`, `Get ( RecordAccess )`) is left out, and the set's
+    // access to the field and to the layout's records kept. Entry checks
+    // the new record's own after New Record.
+    let new_record_edits = filemaker_on(no_access_on(None), refusal_on(None).is_some()).is_none();
     let blocker = || -> &'static str {
         let Some(def) = def else {
             return "other";
@@ -942,6 +1050,7 @@ fn field_card(
         field: name,
         control: control(field_obj.display_type),
         filemaker_edits: filemaker.is_none(),
+        new_record_edits,
         editable,
         class,
         detail: gate.err().filter(|e| !e.is_empty()),
@@ -1129,13 +1238,24 @@ fn later_repetitions_score_as_browse_edits_them() {
 /// (`Session::layout_masked`, `Session::no_access`), and from the set
 /// itself everywhere, a portal row and its creation row included
 /// (`Evaluator::layout_masked`). The scorecard refuses the field there, as
-/// FileMaker does.
+/// FileMaker does. Browse enters a field of the layout's own record that
+/// the set lets the user see but not change, and its guarded editor
+/// refuses what is typed (`browse_refusal`): in a record the set may view
+/// but not edit, but not in a global field
+/// ([#2405](https://github.com/OpenMaker-Dev/openmaker/issues/2405)),
+/// through a layout whose records it makes view only, and in a field it
+/// gives view-only access. The scorecard refuses the field there as "view
+/// only", but Browse lets the user pick in a drop-down list whose list
+/// offers an item, or a Date field's calendar, the set lets them change.
+/// Entry, which adds a record, plans the field without the first record's
+/// own access.
 #[test]
-fn fields_without_access_on_the_page_score_as_no_access() {
+fn fields_the_page_withholds_or_makes_view_only_score_refused() {
     use om_data::host::privilege_set::{
         AccessLevel, Actions, Allow, CustomRules, ItemAccess, MenuCommands, Quad, TableRules,
     };
-    use om_data::NoAccess;
+    use om_data::meta::ValueSource;
+    use om_data::{EditRefusal, NoAccess};
     const TASKS: u64 = 0x8001;
     const NOTES: u64 = 0x8002;
     const NAME: u64 = 1;
@@ -1211,7 +1331,33 @@ fn fields_without_access_on_the_page_score_as_no_access() {
         related: [(notes, [TEXT].into())].into(),
         ..Default::default()
     };
-    let card = |object: &LayoutObject, schema: &CalcSchema, no_access: NoAccess| {
+    // A custom set giving every table and field full access, and these
+    // layouts and value lists.
+    let custom = |layouts: ItemAccess, value_lists: ItemAccess| {
+        om_data::host::security::SetAccess::Custom(Box::new(CustomRules {
+            default: TableRules {
+                actions: Actions {
+                    create: Allow::Yes,
+                    view: Allow::Yes,
+                    edit: Allow::Yes,
+                    delete: Allow::Yes,
+                },
+                fields: AccessLevel::Modifiable,
+                field_levels: Default::default(),
+            },
+            tables: Default::default(),
+            layouts,
+            scripts: ItemAccess::default(),
+            value_lists,
+            prints: true,
+            exports: true,
+            menus: MenuCommands::All,
+        }))
+    };
+    let field_with = |object: &LayoutObject,
+                      schema: &CalcSchema,
+                      no_access: NoAccess,
+                      capabilities: &RecordCapabilities| {
         let page = FirstPage {
             fields: vec![om_data::Field {
                 name: "Name".into(),
@@ -1221,18 +1367,27 @@ fn fields_without_access_on_the_page_score_as_no_access() {
             no_access,
         };
         let (read_only, prohibited) = (BTreeSet::new(), Prohibited::new());
-        let card = field_card(
+        field_card(
             &render,
             object,
             &page,
-            &capabilities,
+            capabilities,
             schema,
             &read_only,
             &prohibited,
         )
-        .expect("a field object");
+        .expect("a field object")
+    };
+    let card_with = |object: &LayoutObject,
+                     schema: &CalcSchema,
+                     no_access: NoAccess,
+                     capabilities: &RecordCapabilities| {
+        let card = field_with(object, schema, no_access, capabilities);
         let row = card.creation_row.map(|row| (row.editable, row.why));
         (card.editable, card.class, row)
+    };
+    let card = |object: &LayoutObject, schema: &CalcSchema, no_access: NoAccess| {
+        card_with(object, schema, no_access, &capabilities)
     };
     let open_row = (true, None, Some((true, None)));
     assert_eq!(
@@ -1254,39 +1409,149 @@ fn fields_without_access_on_the_page_score_as_no_access() {
         ..Default::default()
     };
     assert_eq!(card(&text, &schema, withheld.clone()), open_row);
-    for no_access in [withheld, masked] {
+    for no_access in [withheld.clone(), masked.clone()] {
         assert_eq!(
             card(&name, &schema, no_access),
             (false, Some("no access"), None)
         );
     }
+    // The page marks its record one the set may view but not edit (an edit
+    // formula not true on it): the tables' rules still offer the edit, and
+    // Browse refuses what is typed in the layout's own field. A global
+    // field takes it, and a portal row is judged by its own record.
+    let view_only = NoAccess {
+        view_only: [RECORD].into(),
+        judged: true,
+        ..Default::default()
+    };
+    let refused = (false, Some("view only"), None);
+    assert_eq!(card(&name, &schema, view_only.clone()), refused);
+    assert_eq!(card(&text, &schema, view_only.clone()), open_row);
+    let global = RecordCapabilities {
+        globals: ["Name".to_owned()].into(),
+        ..capabilities.clone()
+    };
+    assert_eq!(
+        card_with(&name, &schema, view_only.clone(), &global),
+        (true, None, None)
+    );
+    // Records through the layout view only: the provider refuses every
+    // edit and offers Name to be entered and refused. A field the set gives
+    // view-only access is entered and refused on any record.
+    let through_view_only = RecordCapabilities {
+        editable_fields: Some(BTreeSet::new()),
+        refused: [("Name".to_owned(), EditRefusal::Privileges)].into(),
+        ..Default::default()
+    };
+    assert_eq!(
+        card_with(&name, &schema, view_only.clone(), &through_view_only),
+        refused
+    );
+    let view_only_field = RecordCapabilities {
+        editable_fields: Some(BTreeSet::new()),
+        refused: [("Name".to_owned(), EditRefusal::ViewOnlyField)].into(),
+        ..capabilities.clone()
+    };
+    assert_eq!(
+        card_with(&name, &schema, NoAccess::default(), &view_only_field),
+        refused
+    );
+    // A drop-down list, and a Date field's drop-down calendar, take a pick
+    // on the view-only record past the refusal of typing (`apply_option_wait`
+    // writes it; the save is refused, #2428), where the list offers an
+    // item, as list 1 does, and list 5 after its divider. A list without
+    // items (2), a field's values (3, not read here), a divider alone (4),
+    // no list (0) and a list the set hides offer none. A calendar of a Text
+    // field does not open, and through a view-only layout the list is
+    // refused too: both input paths refuse.
+    let shown_as = |display_type: u32, value_list_key: u64| {
+        let mut object = name.clone();
+        if let Some(field) = object.field_obj.as_mut() {
+            field.display_type = display_type;
+            field.value_list_key = value_list_key;
+        }
+        object
+    };
+    let value_list = |id: u64, source: ValueSource| om_data::meta::ValueList {
+        id,
+        name: format!("List {id}"),
+        source,
+        options: 0,
+        sort_locale: 0,
+        separator: " ".into(),
+    };
+    let mut listed = schema.clone();
+    listed.add_value_list(value_list(1, ValueSource::Custom(vec!["Open".into()])));
+    listed.add_value_list(value_list(2, ValueSource::Custom(Vec::new())));
+    listed.add_value_list(value_list(4, ValueSource::Custom(vec!["-".into()])));
+    let divided = ValueSource::Custom(vec!["-".into(), "Open".into()]);
+    listed.add_value_list(value_list(5, divided));
+    let names = om_data::specs::SpecField {
+        occurrence: Some(tasks),
+        field: NAME,
+        repetition: 1,
+    };
+    listed.add_value_list(value_list(
+        3,
+        ValueSource::Field {
+            primary: names,
+            secondary: None,
+            start: None,
+        },
+    ));
+    let mut hidden = listed.clone();
+    let every_layout = ItemAccess {
+        default: Some(Quad(0xff)),
+        items: Default::default(),
+    };
+    hidden.authenticated_account.set_access = Some(custom(every_layout, ItemAccess::default()));
+    let (list, calendar) = (shown_as(1, 1), shown_as(6, 0));
+    let mut dated = schema.clone();
+    dated.add_field(TASKS, def(NAME, "Name", ValueType::Date));
+    let picked = (true, Some("view only"), None);
+    assert_eq!(card(&list, &listed, view_only.clone()), picked);
+    assert_eq!(card(&shown_as(1, 5), &listed, view_only.clone()), picked);
+    assert_eq!(card(&calendar, &dated, view_only.clone()), picked);
+    let none = [
+        (2, &listed),
+        (3, &listed),
+        (4, &listed),
+        (0, &listed),
+        (1, &hidden),
+    ];
+    for (key, schema) in none {
+        let offers_none = card(&shown_as(1, key), schema, view_only.clone());
+        assert_eq!(offers_none, refused, "list {key}");
+    }
+    let detail = |key: u64, schema: &CalcSchema| {
+        let card = field_with(&shown_as(1, key), schema, view_only.clone(), &capabilities);
+        card.detail.unwrap_or_default()
+    };
+    assert!(detail(3, &listed).ends_with("which the scorecard does not read."));
+    assert!(detail(1, &hidden).ends_with("(error 9)."));
+    assert_eq!(card(&calendar, &schema, view_only.clone()), refused);
+    assert_eq!(
+        card_with(&list, &listed, view_only.clone(), &through_view_only),
+        refused
+    );
+    // Entry plans a new record: the first record's own access is left out,
+    // the set's refusal of the field and of the layout's records kept.
+    let plans = |no_access: NoAccess, capabilities: &RecordCapabilities| {
+        field_with(&name, &schema, no_access, capabilities).new_record_edits
+    };
+    assert!(plans(view_only.clone(), &capabilities));
+    assert!(plans(withheld, &capabilities));
+    assert!(!plans(masked, &capabilities));
+    assert!(!plans(view_only, &through_view_only));
+    assert!(!plans(NoAccess::default(), &view_only_field));
     // The set shows layout 1 but gives its records no access (the quad of
     // `calc::tests::a_layout_whose_records_have_no_access_is_masked`), and
     // every table and field full access.
-    schema.authenticated_account.set_access = Some(om_data::host::security::SetAccess::Custom(
-        Box::new(CustomRules {
-            default: TableRules {
-                actions: Actions {
-                    create: Allow::Yes,
-                    view: Allow::Yes,
-                    edit: Allow::Yes,
-                    delete: Allow::Yes,
-                },
-                fields: AccessLevel::Modifiable,
-                field_levels: Default::default(),
-            },
-            tables: Default::default(),
-            layouts: ItemAccess {
-                default: None,
-                items: [(vec![1], Quad(0xd7))].into(),
-            },
-            scripts: ItemAccess::default(),
-            value_lists: ItemAccess::default(),
-            prints: true,
-            exports: true,
-            menus: MenuCommands::All,
-        }),
-    ));
+    let layout_1 = ItemAccess {
+        default: None,
+        items: [(vec![1], Quad(0xd7))].into(),
+    };
+    schema.authenticated_account.set_access = Some(custom(layout_1, ItemAccess::default()));
     assert_eq!(
         card(&name, &schema, NoAccess::default()),
         (false, Some("no access"), None)
@@ -2481,6 +2746,15 @@ fn summary(cards: &[FileCard]) -> String {
     let _ = writeln!(md, "| Class | Layouts | Objects |\n|---|---:|---:|");
     for (class, which) in ranked(classes) {
         let _ = writeln!(md, "| {class} | {} | {} |", which.len(), counts[&class]);
+    }
+    if objects.iter().any(|(_, _, f)| f.class == Some("view only")) {
+        let _ = writeln!(
+            md,
+            "\nObjects FileMaker does not let the user change are left out of these counts. \
+             Of them, \"view only\" is observed for a field the set gives view-only access; \
+             for a record the set may view but not edit, and records through a layout that \
+             makes them view only, it is inferred (docs/re/session-identity.md 2.5)."
+        );
     }
 
     let _ = writeln!(md, "\n## Script: steps that return error 3 in OpenMaker\n");

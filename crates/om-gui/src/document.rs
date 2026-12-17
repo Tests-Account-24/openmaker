@@ -7972,7 +7972,9 @@ fn related_arrow_refusal(
 
 /// Why a control offers no items: they could not be read (or are still
 /// being read), or the list has none.
-fn items_refusal(items: &Result<std::sync::Arc<Choices>, ChoiceError>) -> Option<String> {
+pub(crate) fn items_refusal(
+    items: &Result<std::sync::Arc<Choices>, ChoiceError>,
+) -> Option<String> {
     match items {
         Err(error) => Some(error.message()),
         Ok(choices) if choices.items.is_empty() => Some("The value list has no items.".into()),
@@ -9246,7 +9248,7 @@ pub(crate) fn browse_edits(
 /// enter the field but not change it (`RecordCapabilities::typing_refusal`).
 /// A field without access, on a record the set may view, is not entered
 /// (FileMaker Pro unmeasured).
-fn browse_refusal(
+pub(crate) fn browse_refusal(
     session: &Session,
     capabilities: &RecordCapabilities,
     field: &Field,
